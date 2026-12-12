@@ -3,26 +3,15 @@ const multer = require('multer');
 const path = require('path');
 
 const CHAT_ATTACHMENT_FOLDER = 'neara-chat-attachments';
-const CHAT_ATTACHMENT_URL_PATTERN = new RegExp(
-  `/upload/(?:v\\d+/)?${CHAT_ATTACHMENT_FOLDER}/`
-);
-const ALLOWED_CHAT_IMAGE_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-]);
-const ALLOWED_CHAT_DOCUMENT_MIME_TYPES = new Set([
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-]);
-const ALLOWED_CHAT_DOCUMENT_EXTENSIONS = new Set([
-  '.pdf',
-  '.doc',
-  '.docx',
-  '.txt',
+const chatFormats = new Map([
+  ['image/jpeg', ['.jpg', '.jpeg']],
+  ['image/png', ['.png']],
+  ['image/webp', ['.webp']],
+  ['image/gif', ['.gif']],
+  ['application/pdf', ['.pdf']],
+  ['application/msword', ['.doc']],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
+  ['text/plain', ['.txt']],
 ]);
 
 // Configure Cloudinary
@@ -78,7 +67,9 @@ const uploadToCloudinary = (
       folder,
       resource_type: 'image',
       ...options,
-      transformation: options.transformation || defaultTransformation,
+      transformation: options.resource_type === 'raw'
+        ? undefined
+        : options.transformation || defaultTransformation,
     };
 
     const stream = cloudinary.uploader.upload_stream(
@@ -127,14 +118,8 @@ const deleteFromCloudinary = (publicId) => {
 // File filter for chat attachments (images + documents)
 const chatAttachmentFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
-  const isImage =
-    ALLOWED_CHAT_IMAGE_MIME_TYPES.has(file.mimetype) &&
-    ['.jpeg', '.jpg', '.png', '.gif', '.webp'].includes(ext);
-  const isDoc =
-    ALLOWED_CHAT_DOCUMENT_MIME_TYPES.has(file.mimetype) &&
-    ALLOWED_CHAT_DOCUMENT_EXTENSIONS.has(ext);
-
-  if (isImage || isDoc) {
+  if (chatFormats.get(file.mimetype)?.includes(ext) &&
+      file.originalname.length <= 255 && !/[\x00-\x1f/\\]/.test(file.originalname)) {
     return cb(null, true);
   }
   const error = new Error(
@@ -161,8 +146,4 @@ module.exports = {
   uploadMultipleToCloudinary,
   deleteFromCloudinary,
   CHAT_ATTACHMENT_FOLDER,
-  CHAT_ATTACHMENT_URL_PATTERN,
-  ALLOWED_CHAT_IMAGE_MIME_TYPES,
-  ALLOWED_CHAT_DOCUMENT_MIME_TYPES,
-  ALLOWED_CHAT_DOCUMENT_EXTENSIONS,
 };

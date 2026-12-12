@@ -21,7 +21,7 @@ import { ReputationBadge } from '../../components/ReputableBadge';
 
 const EmojiPicker = lazy(() => import('emoji-picker-react'));
 
-const SOCKET_URL = import.meta.env.VITE_BASE_URL || 'http://localhost:3000';
+const SOCKET_URL = import.meta.env.VITE_BASE_URL || window.location.origin;
 const PAGE_SIZE = 40;
 
 function formatMessageTime(dateLike) {
@@ -52,7 +52,9 @@ function toUiMessage(message, currentUserId) {
     senderName: message.sender_name,
     conversationId: message.conversation_id,
     isOptimistic: !!message.isOptimistic,
-    attachmentUrl: message.attachment_url || null,
+    attachmentUrl: message.attachment_url
+      ? new URL(message.attachment_url, SOCKET_URL).href
+      : null,
     attachmentType: message.attachment_type || null,
     attachmentName: message.attachment_name || null,
   };
@@ -88,7 +90,7 @@ export function ChatConversationScreen() {
 
   // Attachment state
   const [pendingAttachment, setPendingAttachment] = useState(null);
-  // { url, type, name, previewUrl }
+  // { id, type, name, previewUrl }
   const [attachmentUploading, setAttachmentUploading] = useState(false);
   const attachmentInputRef = useRef(null);
 
@@ -241,10 +243,11 @@ export function ChatConversationScreen() {
           formData
         );
 
-        const { attachment_url, attachment_type, attachment_name } =
+        const { attachment_id, attachment_type, attachment_name } =
           response.data.data;
+        if (!attachment_id) throw new Error('Missing attachment ID');
         setPendingAttachment({
-          url: attachment_url,
+          id: attachment_id,
           type: attachment_type,
           name: attachment_name,
           previewUrl,
@@ -594,7 +597,7 @@ export function ChatConversationScreen() {
       senderName: currentUser?.name || 'You',
       conversationId,
       isOptimistic: true,
-      attachmentUrl: pendingAttachment?.url || null,
+      attachmentUrl: pendingAttachment?.previewUrl || null,
       attachmentType: pendingAttachment?.type || null,
       attachmentName: pendingAttachment?.name || null,
     };
@@ -610,9 +613,7 @@ export function ChatConversationScreen() {
       const payload = {};
       if (trimmed) payload.content = trimmed;
       if (attachmentToSend) {
-        payload.attachment_url = attachmentToSend.url;
-        payload.attachment_type = attachmentToSend.type;
-        payload.attachment_name = attachmentToSend.name;
+        payload.attachment_id = attachmentToSend.id;
       }
 
       const response = await apiClient.post(
@@ -902,6 +903,7 @@ export function ChatConversationScreen() {
       </div>
 
       {/* Trade Action Button */}
+      {conversationMeta?.listing?.ownerId === partnerId && partnerId && (
       <div className="bg-gradient-to-r from-blue-50 to-purple-50 border-t border-blue-200 px-4 py-3">
         <button
           onClick={() =>
@@ -923,6 +925,7 @@ export function ChatConversationScreen() {
           <span>Propose a Trade</span>
         </button>
       </div>
+      )}
 
       {/* Input */}
       <div className="bg-white border-t border-gray-200 px-4 py-3 safe-area-bottom">
@@ -972,7 +975,7 @@ export function ChatConversationScreen() {
           <button
             type="button"
             onClick={() => attachmentInputRef.current?.click()}
-            disabled={attachmentUploading || !!pendingAttachment}
+            disabled={isSending || attachmentUploading || !!pendingAttachment}
             aria-label="Open file picker"
             className="p-2.5 hover:bg-gray-100 rounded-full transition-colors flex-shrink-0 mb-1 disabled:opacity-50"
           >

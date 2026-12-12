@@ -229,6 +229,18 @@ npm start      # http://localhost:3000
 
 ---
 
+## Phase 1 rollout
+
+Run `npm run db:migrate:phase1` against each existing database before deploying the server and client together. The migration is additive. New databases use `db/schema.sql`.
+
+Public listing coordinates are rounded to two decimal places. Turning off Show Location removes coordinates, distance, neighborhood and the generated Location field. Authors should keep private addresses out of free text. Public Profile controls access to profile pages and their related endpoints. Published listings remain visible.
+
+Proposing, accepting, confirming and reviewing a trade require both email and phone verification. Both parties confirm before completion. Participants can still cancel without verification. Listing creation and ordinary messaging continue to require a signed-in account.
+
+New chat files use Cloudinary authenticated delivery. Send the returned `attachment_id` within 24 hours. The server streams downloads to current participants. Deploy both client and server together and reload old chat tabs. Preview older public assets with `node db/migrateChatAttachments.js`. After verifying the database and Cloudinary environment match and backing up the data, run `node db/migrateChatAttachments.js --apply` to change eligible assets to authenticated delivery and invalidate their old links. Check the preview again for assets requiring manual review. Old public links may remain cached during invalidation.
+
+Run `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js` against a local development database with PostGIS and schema creation privileges. The tests create an isolated schema and use test doubles for external providers.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.
@@ -247,13 +259,13 @@ Protected routes require an active session (log in first via `/api/auth/login`).
 | GET | `/api/auth/google/callback` | — | Google OAuth callback |
 | GET | `/api/auth/facebook` | — | Start Facebook OAuth flow |
 | GET | `/api/auth/facebook/callback` | — | Facebook OAuth callback |
-| POST | `/api/auth/verify-email` | — | Verify email with token |
-| POST | `/api/auth/resend-verification` | — | Resend verification email |
+| POST | `/api/auth/verify-email` | — | Verify code in the signup session |
+| POST | `/api/auth/send-verification` | — | Send verification email |
 | POST | `/api/auth/forgot-password` | — | Send password reset email |
 | POST | `/api/auth/reset-password` | — | Reset password with token |
 | POST | `/api/auth/change-password` | ✓ | Change password |
 | POST | `/api/auth/phone/send-code` | ✓ | Send SMS verification code |
-| POST | `/api/auth/phone/verify` | ✓ | Verify SMS code |
+| POST | `/api/auth/phone/verify-code` | ✓ | Verify SMS code |
 
 ### Users
 
@@ -285,7 +297,8 @@ Protected routes require an active session (log in first via `/api/auth/login`).
 | POST | `/api/conversations` | ✓ | Get or create conversation |
 | GET | `/api/conversations/:id/messages` | ✓ | Get messages in conversation |
 | POST | `/api/conversations/:id/messages` | ✓ | Send message (text and/or attachment fields) |
-| POST | `/api/conversations/:id/attachments` | ✓ | Upload attachment (multipart), returns URL |
+| POST | `/api/conversations/:id/attachments` | ✓ | Upload attachment (multipart), returns attachment ID |
+| GET | `/api/conversations/:id/attachments/:messageId` | ✓ | Download a sent attachment |
 
 ### Trades
 

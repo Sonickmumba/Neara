@@ -7,3 +7,14 @@ const ensureAuth = (req, res, next) => {
 
 module.exports = ensureAuth;
 
+module.exports.requireVerified = (req, res, next) => {
+  if (req.user?.email_verified !== true || req.user?.phone_verified !== true || !req.user.phone) {
+    return res.status(403).json({
+      success: false,
+      code: 'VERIFICATION_REQUIRED',
+      message: 'Verify your email and phone before continuing.',
+    });
+  }
+  next();
+};
+

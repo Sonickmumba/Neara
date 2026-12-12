@@ -1,3 +1,4 @@
+const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
 const pool = require('../config/database');
 const {
   generateId,
@@ -113,10 +114,10 @@ exports.getUserFavorites = async (req, res, next) => {
         u.neighborhood,
         u.rating AS author_rating,
         u.total_ratings AS totalrating,
-        u.email_verified AS isverified,
+        (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) AS isverified,
         COALESCE(conversation_counts.conversation_count, 0) as responses_count
       FROM favorites f
-      JOIN listings l ON f.listing_id = l.id
+      JOIN ${publicListingsSql()} l ON f.listing_id = l.id
       JOIN users u ON l.user_id = u.id
       LEFT JOIN (
         SELECT listing_id, COUNT(*) as conversation_count 
@@ -141,7 +142,7 @@ exports.getUserFavorites = async (req, res, next) => {
     refLng = toFiniteNumberOrNull(req.user?.location_lng);
 
     listings.forEach((listing) => {
-      delete listing.location_geog;
+      sanitizeListing(listing);
       const listingLat = toFiniteNumberOrNull(listing.location_lat);
       const listingLng = toFiniteNumberOrNull(listing.location_lng);
 

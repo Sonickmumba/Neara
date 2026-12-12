@@ -29,7 +29,6 @@ import { ChangePasswordPanel } from './ChangePasswordPanel';
 import { HelpSupportPanel } from './HelpSupportPanel';
 
 const NOTIFICATION_PREFS_KEY = 'neara_user_settings_notifications';
-const PRIVACY_PREFS_KEY = 'neara_user_settings_privacy';
 
 function safeParse(raw, fallback) {
   try {
@@ -73,11 +72,12 @@ export function UserSettingsScreen() {
 
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
-  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsError, setSettingsError] = useState('');
   const [lastSavedAt, setLastSavedAt] = useState(null);
-  const hydrationRef = useRef(false);
+  const [settingsUserId, setSettingsUserId] = useState(null);
   const settingsSaveTimerRef = useRef(null);
 
   const [profile, setProfile] = useState({
@@ -98,7 +98,7 @@ export function UserSettingsScreen() {
     trades: true,
     reviews: true,
     community: false,
-    ...safeParse(localStorage.getItem(NOTIFICATION_PREFS_KEY), {}),
+    ...safeParse(localStorage.getItem(NOTIFICATION_PREFS_KEY + currentUser?.id), {}),
   }));
 
   const [privacy, setPrivacy] = useState(() => ({
@@ -106,7 +106,6 @@ export function UserSettingsScreen() {
     showPhone: false,
     showLocation: true,
     publicProfile: true,
-    ...safeParse(localStorage.getItem(PRIVACY_PREFS_KEY), {}),
   }));
 
   const [isEditing, setIsEditing] = useState(false);
@@ -130,20 +129,31 @@ export function UserSettingsScreen() {
   }, [editedProfile.name, profile.name, currentUser?.name]);
 
   useEffect(() => {
-    localStorage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(notifications));
-  }, [notifications]);
+    localStorage.setItem(NOTIFICATION_PREFS_KEY + currentUser?.id, JSON.stringify(notifications));
+  }, [notifications, currentUser?.id]);
+
+  const savePrivacy = async (field, checked) => {
+    setSavingPrivacy(true);
+    try {
+      await apiClient.patch('/api/users/settings', { privacy: { [field]: checked } });
+      setPrivacy((prev) => ({ ...prev, [field]: checked }));
+      setLastSavedAt(Date.now());
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Privacy setting could not be saved.');
+    } finally {
+      setSavingPrivacy(false);
+    }
+  };
 
   useEffect(() => {
-    localStorage.setItem(PRIVACY_PREFS_KEY, JSON.stringify(privacy));
-  }, [privacy]);
-
-  useEffect(() => {
+    let active = true;
     const bootstrapSettings = async () => {
       if (!currentUser?.id) return;
       setLoadingSettings(true);
       setSettingsError('');
       try {
         const res = await apiClient.get('/api/users/settings');
+        if (!active) return;
         const serverNotifications = res.data?.data?.notifications;
         const serverPrivacy = res.data?.data?.privacy;
 
@@ -155,27 +165,29 @@ export function UserSettingsScreen() {
         }
 
         if (serverPrivacy) {
+          setSettingsUserId(currentUser.id);
           setPrivacy((prev) => ({
             ...prev,
             ...serverPrivacy,
           }));
         }
       } catch (err) {
+        if (!active) return;
         setSettingsError(
           err.response?.data?.message ||
-            'Using local settings; sync will retry automatically.'
+            'Unable to load your settings. Refresh to try again.'
         );
       } finally {
-        hydrationRef.current = true;
-        setLoadingSettings(false);
+        if (active) setLoadingSettings(false);
       }
     };
 
     bootstrapSettings();
+    return () => { active = false; };
   }, [currentUser?.id]);
 
   useEffect(() => {
-    if (!hydrationRef.current || !currentUser?.id) return;
+    if (settingsUserId !== currentUser?.id || !currentUser?.id) return;
 
     if (settingsSaveTimerRef.current) {
       clearTimeout(settingsSaveTimerRef.current);
@@ -187,7 +199,6 @@ export function UserSettingsScreen() {
       try {
         await apiClient.patch('/api/users/settings', {
           notifications,
-          privacy,
         });
         setLastSavedAt(Date.now());
       } catch (err) {
@@ -204,7 +215,7 @@ export function UserSettingsScreen() {
         clearTimeout(settingsSaveTimerRef.current);
       }
     };
-  }, [notifications, privacy, currentUser?.id]);
+  }, [notifications, currentUser?.id, settingsUserId]);
 
   useEffect(() => {
     const bootstrap = async () => {
@@ -335,6 +346,7 @@ export function UserSettingsScreen() {
       };
 
       setProfile(mergedProfile);
+      dispatch(mergeUser(updated));
       setEditedProfile(mergedProfile);
       setIsEditing(false);
       toast.success('Profile updated successfully!');
@@ -799,7 +811,7 @@ export function UserSettingsScreen() {
                 <h3 className="font-semibold text-gray-900">Privacy</h3>
               </div>
 
-              <div className="divide-y divide-gray-200">
+              <fieldset disabled={loadingSettings || savingPrivacy || settingsUserId !== currentUser?.id} className="divide-y divide-gray-200 disabled:opacity-60">
                 <div className="px-6 py-4 flex items-center justify-between">
                   <div>
                     <div className="font-medium text-gray-900">
@@ -812,10 +824,7 @@ export function UserSettingsScreen() {
                   <Toggle
                     checked={privacy.publicProfile}
                     onChange={(checked) =>
-                      setPrivacy((prev) => ({
-                        ...prev,
-                        publicProfile: checked,
-                      }))
+                      savePrivacy('publicProfile', checked)
                     }
                   />
                 </div>
@@ -830,7 +839,7 @@ export function UserSettingsScreen() {
                   <Toggle
                     checked={privacy.showEmail}
                     onChange={(checked) =>
-                      setPrivacy((prev) => ({ ...prev, showEmail: checked }))
+                      savePrivacy('showEmail', checked)
                     }
                   />
                 </div>
@@ -845,7 +854,7 @@ export function UserSettingsScreen() {
                   <Toggle
                     checked={privacy.showPhone}
                     onChange={(checked) =>
-                      setPrivacy((prev) => ({ ...prev, showPhone: checked }))
+                      savePrivacy('showPhone', checked)
                     }
                   />
                 </div>
@@ -856,17 +865,17 @@ export function UserSettingsScreen() {
                       Show Location
                     </div>
                     <div className="text-sm text-gray-500">
-                      Display neighborhood on listings
+                      Show your neighborhood, approximate map position and distance
                     </div>
                   </div>
                   <Toggle
                     checked={privacy.showLocation}
                     onChange={(checked) =>
-                      setPrivacy((prev) => ({ ...prev, showLocation: checked }))
+                      savePrivacy('showLocation', checked)
                     }
                   />
                 </div>
-              </div>
+              </fieldset>
             </div>
 
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

@@ -12,7 +12,7 @@ const router = express.Router();
 router.use(ensureAuth);
 
 // Create trade proposal
-router.post('/', validateCreateTrade, tradesController.createTrade);
+router.post('/', ensureAuth.requireVerified, validateCreateTrade, tradesController.createTrade);
 
 // Get trade by ID
 router.get('/:id', tradesController.getTradeById);
@@ -24,6 +24,9 @@ router.get('/', tradesController.getUserTrades);
 router.patch(
   '/:id/status',
   validateUpdateTradeStatus,
+  (req, res, next) => req.body.status === 'cancelled'
+    ? next()
+    : ensureAuth.requireVerified(req, res, next),
   tradesController.updateTradeStatus
 );
 

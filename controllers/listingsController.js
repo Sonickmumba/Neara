@@ -1,3 +1,4 @@
+const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
 const { validationResult } = require('express-validator');
 const pool = require('../config/database');
 const {
@@ -73,6 +74,7 @@ exports.getAllListings = async (req, res, next) => {
     ---------------------------- */
     let distanceSelect = 'NULL::double precision AS distance';
     let distanceWhere = '';
+    let radiusFilter;
     let boundsWhere = '';
 
     const parsedMinLat = Number(minLat);
@@ -104,7 +106,9 @@ exports.getAllListings = async (req, res, next) => {
 
     if (refLat != null && refLng != null) {
       distanceSelect = `
-        (${listingDistanceKmExpression(usePostgis, `$${idx}`, `$${idx + 1}`)}) AS distance
+        CASE WHEN ${listingLocationNotNullSql(usePostgis)}
+          THEN (${listingDistanceKmExpression(usePostgis, `$${idx}`, `$${idx + 1}`)})
+        END AS distance
       `;
       params.push(refLat, refLng);
       idx += 2;
@@ -112,6 +116,7 @@ exports.getAllListings = async (req, res, next) => {
       const parsedRadius = toFiniteNumberOrNull(radius);
       if (parsedRadius !== null && parsedRadius > 0) {
         const safeRadius = Math.min(parsedRadius, 100);
+        radiusFilter = { lat: `$${idx - 2}`, lng: `$${idx - 1}`, radius: `$${idx}` };
         distanceWhere = `
           AND ${listingLocationNotNullSql(usePostgis)}
           AND ${listingWithinRadiusKmExpression(
@@ -136,11 +141,11 @@ exports.getAllListings = async (req, res, next) => {
         u.neighborhood,
         u.rating AS author_rating,
         u.total_ratings as totalRating,
-        u.email_verified as isVerified,
+        (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) as isVerified,
         u.profile_image_url as profile_image_url,
         ${distanceSelect},
         COALESCE(cc.count, 0) AS responses_count
-      FROM listings l
+      FROM ${publicListingsSql(usePostgis, radiusFilter)} l
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*) FROM conversations c WHERE c.listing_id = l.id
@@ -183,7 +188,7 @@ exports.getAllListings = async (req, res, next) => {
     const { rows } = await pool.query(query, params);
 
     rows.forEach((listing) => {
-      delete listing.location_geog;
+      sanitizeListing(listing);
       listing.timeAgo = timeAgo(listing.created_at);
       if (listing.distance !== null) {
         listing.distance = roundDistance(listing.distance);
@@ -218,7 +223,7 @@ exports.getListingsById = async (req, res, next) => {
     const hasLocation = refLat != null && refLng != null;
 
     const distanceExpr = hasLocation
-      ? `(${listingDistanceKmExpression(usePostgis, '$2', '$3')}) AS distance`
+      ? `CASE WHEN ${listingLocationNotNullSql(usePostgis)} THEN (${listingDistanceKmExpression(usePostgis, '$2', '$3')}) END AS distance`
       : 'NULL::double precision AS distance';
 
     const params = hasLocation ? [id, refLat, refLng] : [id];
@@ -231,12 +236,12 @@ exports.getListingsById = async (req, res, next) => {
         u.neighborhood,
         u.rating AS author_rating,
         u.total_ratings AS totalRating,
-        u.email_verified AS isVerified,
+        (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) AS isVerified,
         u.completed_trades AS completedTrades,
         u.profile_image_url AS profile_image_url,
         COALESCE(cc.count, 0) AS responses_count,
         ${distanceExpr}
-      FROM listings l
+      FROM ${publicListingsSql(usePostgis)} l
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*) FROM conversations c WHERE c.listing_id = l.id
@@ -254,7 +259,7 @@ exports.getListingsById = async (req, res, next) => {
     }
 
     const listing = rows[0];
-    delete listing.location_geog;
+    sanitizeListing(listing);
     listing.timeAgo = timeAgo(listing.created_at);
 
     // Round to 1 decimal place — consistent with getAllListings
@@ -280,7 +285,7 @@ exports.getSimilarListings = async (req, res, next) => {
 
     const baseListingResult = await pool.query(
       `
-      SELECT id, user_id, category, type, location_lat, location_lng
+      SELECT id
       FROM listings
       WHERE id = $1
       LIMIT 1
@@ -317,7 +322,7 @@ exports.getSimilarListings = async (req, res, next) => {
       `
       WITH base AS (
         SELECT id, user_id, category, type, ${baseLocationSelect}
-        FROM listings
+        FROM ${publicListingsSql(usePostgis)} base_listing
         WHERE id = $1
       )
       SELECT
@@ -326,7 +331,7 @@ exports.getSimilarListings = async (req, res, next) => {
         u.neighborhood,
         u.rating AS author_rating,
         u.total_ratings AS totalrating,
-        u.email_verified AS isverified,
+        (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) AS isverified,
         COALESCE(cc.count, 0) AS responses_count,
         CASE
           WHEN ${hasSimilarLocations}
@@ -348,7 +353,7 @@ exports.getSimilarListings = async (req, res, next) => {
           END
         ) AS similarity_score
       FROM base b
-      JOIN listings l ON l.id <> b.id
+      JOIN ${publicListingsSql(usePostgis)} l ON l.id <> b.id
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*)
@@ -364,7 +369,7 @@ exports.getSimilarListings = async (req, res, next) => {
     );
 
     rows.forEach((listing) => {
-      delete listing.location_geog;
+      sanitizeListing(listing);
       listing.timeAgo = timeAgo(listing.created_at);
       if (listing.distance !== null) {
         listing.distance = roundDistance(listing.distance);
@@ -472,7 +477,7 @@ exports.createListing = async (req, res, next) => {
     const hasLocation = refLat != null && refLng != null;
 
     const distanceExpr = hasLocation
-      ? `(${listingDistanceKmExpression(usePostgis, '$2', '$3')}) AS distance`
+      ? `CASE WHEN ${listingLocationNotNullSql(usePostgis)} THEN (${listingDistanceKmExpression(usePostgis, '$2', '$3')}) END AS distance`
       : 'NULL::double precision AS distance';
 
     const fetchParams = hasLocation ? [listingId, refLat, refLng] : [listingId];
@@ -485,9 +490,9 @@ exports.createListing = async (req, res, next) => {
         u.neighborhood,
         u.rating AS author_rating,
         u.total_ratings AS totalRating,
-        u.email_verified AS isVerified,
+        (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) AS isVerified,
         ${distanceExpr}
-      FROM listings l
+      FROM ${publicListingsSql(usePostgis)} l
       JOIN users u ON l.user_id = u.id
       WHERE l.id = $1
       `,
@@ -495,7 +500,7 @@ exports.createListing = async (req, res, next) => {
     );
 
     const listing = listingRows[0];
-    delete listing.location_geog;
+    sanitizeListing(listing);
     listing.timeAgo = timeAgo(listing.created_at);
 
     // Round to 1 decimal place — consistent with getAllListings
@@ -517,7 +522,9 @@ exports.createListing = async (req, res, next) => {
           `
           SELECT id FROM users
           WHERE neighborhood = (
-            SELECT neighborhood FROM users WHERE id = $1
+            SELECT u.neighborhood FROM users u
+            LEFT JOIN user_privacy_settings p ON p.user_id = u.id
+            WHERE u.id = $1 AND COALESCE(p.show_location, true)
           )
           AND id <> $1
           LIMIT 10
@@ -633,6 +640,9 @@ exports.updateListing = async (req, res, next) => {
       });
     }
 
+    delete rows[0].location_geog;
+    delete rows[0].location_lat;
+    delete rows[0].location_lng;
     res.json({ success: true, data: rows[0] });
   } catch (error) {
     next(error);

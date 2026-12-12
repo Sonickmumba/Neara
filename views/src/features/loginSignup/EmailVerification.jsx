@@ -1,13 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { verifyEmail } from './authSlice';
 import { Mail, AlertCircle, Check, Loader } from 'lucide-react';
-import { toast } from 'sonner';
 
 export function EmailVerification({ email, onVerified, onBack }) {
   const dispatch = useDispatch();
   const [code, setCode] = useState('');
-  const [timer, setTimer] = useState(0);
 
   const emailVerificationStatus = useSelector(
     (state) => state.auth.emailVerificationStatus
@@ -16,43 +14,15 @@ export function EmailVerification({ email, onVerified, onBack }) {
     (state) => state.auth.emailVerificationError
   );
 
-  const isVerifying = emailVerificationStatus === 'pending';
+  const isVerifying = emailVerificationStatus === 'checking';
   const isVerified = emailVerificationStatus === 'verified';
-
-  // Countdown timer for resend
-  useEffect(() => {
-    let interval;
-    if (timer > 0) {
-      interval = setInterval(() => setTimer((t) => t - 1), 1000);
-    }
-    return () => clearInterval(interval);
-  }, [timer]);
 
   const handleVerify = async (e) => {
     e.preventDefault();
-
-    if (!code.trim()) {
-      toast.error('Please enter verification code');
-      return;
-    }
-
-    dispatch(verifyEmail({ email, code }));
+    if (isVerified || isVerifying || !code.trim()) return;
+    const result = await dispatch(verifyEmail({ email, code }));
+    if (verifyEmail.fulfilled.match(result)) onVerified();
   };
-
-  useEffect(() => {
-    if (isVerified) {
-      toast.success('Email verified successfully!');
-      const timer = setTimeout(() => onVerified?.(), 500);
-      return () => clearTimeout(timer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVerified]);
-
-  useEffect(() => {
-    if (emailVerificationError) {
-      toast.error(emailVerificationError);
-    }
-  }, [emailVerificationError]);
 
   return (
     <div className="w-full max-w-md mx-auto p-6 bg-white rounded-lg shadow-sm">
@@ -86,7 +56,7 @@ export function EmailVerification({ email, onVerified, onBack }) {
             value={code}
             onChange={(e) => setCode(e.target.value)}
             maxLength="6"
-            disabled={isVerified}
+            disabled={isVerified || isVerifying}
             className="w-full px-3 py-2 border border-gray-300 rounded-md text-center text-lg tracking-widest font-semibold placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-50 disabled:cursor-not-allowed"
           />
           <p className="text-xs text-gray-500 mt-1">
@@ -95,7 +65,7 @@ export function EmailVerification({ email, onVerified, onBack }) {
         </div>
 
         {emailVerificationError && (
-          <div className="flex gap-2 items-start p-3 bg-red-50 border border-red-200 rounded-md">
+          <div role="alert" className="flex gap-2 items-start p-3 bg-red-50 border border-red-200 rounded-md">
             <AlertCircle className="w-4 h-4 text-red-600 mt-0.5 flex-shrink-0" />
             <p className="text-sm text-red-700">{emailVerificationError}</p>
           </div>
@@ -103,7 +73,7 @@ export function EmailVerification({ email, onVerified, onBack }) {
 
         <button
           type="submit"
-          disabled={isVerified || !code.trim()}
+          disabled={isVerified || isVerifying || !code.trim()}
           className="w-full px-4 py-2 bg-blue-600 text-white rounded-md font-medium hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
         >
           {isVerified ? (
@@ -124,7 +94,7 @@ export function EmailVerification({ email, onVerified, onBack }) {
 
       <button
         onClick={onBack}
-        disabled={isVerifying}
+        disabled={isVerifying || isVerified}
         className="w-full mt-3 px-4 py-2 text-gray-700 border border-gray-300 rounded-md font-medium hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         Back

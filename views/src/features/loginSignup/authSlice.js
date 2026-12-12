@@ -1,6 +1,16 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import apiClient from '../../services/api';
 
+function signupError(err, fallback) {
+  const data = err.response?.data;
+  const detail = data?.errors?.find((error) => error.message)?.message;
+  if (detail) return detail;
+  if (typeof data === 'string' && data.toLowerCase().includes('already exists')) {
+    return data;
+  }
+  return data?.message || fallback;
+}
+
 export const fetchCurrentUser = createAsyncThunk(
   'auth/fetchCurrentUser',
   async (_, { rejectWithValue }) => {
@@ -30,9 +40,7 @@ export const sendVerificationEmail = createAsyncThunk(
       });
       return res.data;
     } catch (err) {
-      return rejectWithValue(
-        err.response?.data?.message || 'Failed to send verification email'
-      );
+      return rejectWithValue(signupError(err, 'Failed to send verification email'));
     }
   }
 );
@@ -51,10 +59,7 @@ export const verifyEmail = createAsyncThunk(
       });
       return res.data;
     } catch (err) {
-      console.error('Verify email error:', err);
-      return rejectWithValue(
-        err.response?.data?.message || 'Invalid verification code'
-      );
+      return rejectWithValue(signupError(err, 'Invalid verification code'));
     }
   }
 );
@@ -78,8 +83,10 @@ export const registerUser = createAsyncThunk(
         interests: interests.map((id) => parseInt(id, 10) || id), // Ensure IDs are properly formatted
       };
 
-      // Add location if available
-      if (coords && coords.latitude && coords.longitude) {
+      if (
+        Number.isFinite(coords?.latitude) && Math.abs(coords.latitude) <= 90 &&
+        Number.isFinite(coords?.longitude) && Math.abs(coords.longitude) <= 180
+      ) {
         payload.location_lat = coords.latitude;
         payload.location_lng = coords.longitude;
       }
@@ -94,12 +101,10 @@ export const registerUser = createAsyncThunk(
       // return just the user object so reducers don't need to know response shape
       return res.data.data?.user || res.data.data || res.data;
     } catch (err) {
-      console.error('Registration error:', err);
-      // server occasionally sends plain-text message (e.g. duplicate email)
-      const serverMsg =
-        err.response?.data?.message ||
-        (typeof err.response?.data === 'string' ? err.response.data : null);
-      return rejectWithValue(serverMsg || err.message || 'Registration failed');
+      const fields = err.response?.data?.errors;
+      return rejectWithValue(signupError(err, 'Registration failed'), {
+        validationFailed: Array.isArray(fields) && fields.length > 0,
+      });
     }
   }
 );
@@ -223,7 +228,7 @@ const authSlice = createSlice({
     bootstrapStatus: 'idle', // idle | loading | succeeded | failed
     error: null,
     isAuthenticated: false,
-    emailVerificationStatus: 'idle', // 'idle' | 'pending' | 'verified' | 'failed'
+    emailVerificationStatus: 'idle',
     emailVerificationError: null,
     pendingEmail: null, // Store email awaiting verification
     passwordResetStatus: 'idle', // 'idle' | 'pending' | 'succeeded' | 'failed'
@@ -292,7 +297,7 @@ const authSlice = createSlice({
         state.emailVerificationError = null;
       })
       .addCase(sendVerificationEmail.fulfilled, (state, action) => {
-        state.emailVerificationStatus = 'pending'; // Still waiting for code
+        state.emailVerificationStatus = 'sent';
         state.pendingEmail = action.payload.email;
       })
       .addCase(sendVerificationEmail.rejected, (state, action) => {
@@ -302,7 +307,7 @@ const authSlice = createSlice({
 
       // verify email
       .addCase(verifyEmail.pending, (state) => {
-        state.emailVerificationStatus = 'pending';
+        state.emailVerificationStatus = 'checking';
         state.emailVerificationError = null;
       })
       .addCase(verifyEmail.fulfilled, (state) => {

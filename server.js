@@ -375,7 +375,7 @@ app.use('/api', (req, res) => {
 });
 
 app.use((err, req, res, next) => {
-  if (!req.path.startsWith('/api')) return next(err);
+  if (res.headersSent || !req.path.startsWith('/api')) return next(err);
 
   console.error(err);
 

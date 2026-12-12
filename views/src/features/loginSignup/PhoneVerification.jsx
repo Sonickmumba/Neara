@@ -3,9 +3,13 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { ArrowLeft, Phone, Shield, Check, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import { EmailVerification } from './EmailVerification';
+import { safeReturnPath } from '../../utils/verification';
 
 import {
   mergeUser,
+  resetEmailVerification,
+  sendVerificationEmail,
   sendPhoneVerificationCode,
   verifyPhoneCode,
 } from './authSlice';
@@ -56,7 +60,9 @@ export function PhoneVerificationScreen() {
   const allowSkipFromQuery = queryParams.get('allowSkip');
   const phoneFromQuery = queryParams.get('phone');
 
-  const returnTo = location.state?.returnTo || returnToFromQuery || '/homeFeed';
+  const returnTo = safeReturnPath(location.state?.returnTo || returnToFromQuery);
+  const resume = () => navigate(returnTo, { replace: true, state: location.state?.returnState });
+  const [emailSent, setEmailSent] = useState(false);
   const allowSkip =
     location.state?.allowSkip !== undefined
       ? location.state.allowSkip
@@ -170,7 +176,7 @@ export function PhoneVerificationScreen() {
       ).unwrap();
       dispatch(mergeUser(updatedUser));
       toast.success('Phone verified successfully!');
-      navigate(returnTo, { replace: true });
+      resume();
     } catch (err) {
       setError(err || 'Invalid verification code. Please try again.');
     } finally {
@@ -190,9 +196,48 @@ export function PhoneVerificationScreen() {
         'Skip phone verification? You can add it later in settings.'
       )
     ) {
-      navigate(returnTo, { replace: true });
+      resume();
     }
   };
+
+  if (!currentUser?.email_verified) {
+    if (emailSent) {
+      return <EmailVerification
+        email={currentUser.email}
+        onBack={() => {
+          dispatch(resetEmailVerification());
+          setEmailSent(false);
+        }}
+        onVerified={() => {
+          dispatch(resetEmailVerification());
+          dispatch(mergeUser({ email_verified: true }));
+          if (currentUser.phone_verified && currentUser.phone) resume();
+        }}
+      />;
+    }
+    return (
+      <div className="max-w-md mx-auto p-6 space-y-4">
+        <button onClick={() => navigate(-1)} aria-label="Back"><ArrowLeft /></button>
+        <h2 className="text-xl font-semibold">Verify your email</h2>
+        <p>{currentUser?.email}</p>
+        <button
+          className="w-full bg-blue-600 text-white py-3 rounded-full disabled:opacity-50"
+          disabled={isSubmitting}
+          onClick={async () => {
+            setIsSubmitting(true);
+            try {
+              await dispatch(sendVerificationEmail({ email: currentUser.email })).unwrap();
+              setEmailSent(true);
+            } catch (err) {
+              toast.error(err);
+            } finally {
+              setIsSubmitting(false);
+            }
+          }}
+        >Send verification code</button>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex flex-col">

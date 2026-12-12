@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const { validationResult } = require('express-validator');
 
 const pool = require('../config/database');
+const { filterProfile } = require('../middleware/profilePrivacy');
 const { generateId } = require('../utils/helpers');
 const {
   sendVerificationEmail,
@@ -187,6 +188,13 @@ exports.register = async (req, res, next) => {
 
     await ensureEmailVerificationSchema();
 
+    const emailProof = req.session.verifiedEmail;
+    if (!emailProof || emailProof.email !== normalizedEmail) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please verify your email in this session before creating an account',
+      });
+    }
     const client = await pool.connect();
     let userId;
 
@@ -198,6 +206,7 @@ exports.register = async (req, res, next) => {
         SELECT id
         FROM email_verification_codes
         WHERE email = $1
+          AND id = $2
           AND verified_at IS NOT NULL
           AND consumed_at IS NULL
           AND expires_at > NOW()
@@ -205,7 +214,7 @@ exports.register = async (req, res, next) => {
         LIMIT 1
         FOR UPDATE
         `,
-        [normalizedEmail]
+        [normalizedEmail, emailProof.id]
       );
 
       if (verifiedEmailResult.rowCount === 0) {
@@ -285,7 +294,7 @@ exports.register = async (req, res, next) => {
 
     // Auto-login user after registration (email already verified)
     req.login(
-      { id: userId, email: normalizedEmail, name, phone, phone_verified: false },
+      { id: userId, email: normalizedEmail, email_verified: true, name, phone, phone_verified: false },
       (err) => {
         if (err) {
           console.error('Login error:', err);
@@ -313,6 +322,7 @@ exports.register = async (req, res, next) => {
                 id: userId,
                 name,
                 email: normalizedEmail,
+                email_verified: true,
                 phone,
                 phone_verified: false,
               },
@@ -389,7 +399,7 @@ exports.sendPhoneVerificationCode = async (req, res) => {
       });
     }
 
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = crypto.randomInt(100000, 1000000).toString();
     const codeHash = hashOtpCode(code);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -404,7 +414,7 @@ exports.sendPhoneVerificationCode = async (req, res) => {
 
     const smsResult = await sendVerificationSms(normalizedPhone, code);
 
-    if (!smsResult.ok && smsResult.configured) {
+    if (!smsResult.ok && (smsResult.configured || process.env.NODE_ENV === 'production')) {
       await pool.query(
         `
         DELETE FROM phone_verification_codes
@@ -459,76 +469,31 @@ exports.verifyPhoneCode = async (req, res) => {
 
     await ensurePhoneVerificationSchema();
 
-    const verificationResult = await pool.query(
-      `
-      SELECT id, code_hash, attempts, max_attempts, expires_at
-      FROM phone_verification_codes
-      WHERE user_id = $1
-        AND phone = $2
-        AND consumed_at IS NULL
-      ORDER BY created_at DESC
-      LIMIT 1
-      `,
-      [userId, normalizedPhone]
-    );
-
-    if (!verificationResult.rows.length) {
-      return res.status(400).json({
-        success: false,
-        message:
-          'No active verification code found. Please request a new code.',
-      });
-    }
-
-    const record = verificationResult.rows[0];
-
-    if (new Date(record.expires_at).getTime() <= Date.now()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Verification code has expired. Please request a new code.',
-      });
-    }
-
-    if ((record.attempts || 0) >= (record.max_attempts || 5)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many failed attempts. Request a new code.',
-      });
-    }
-
-    const isMatch = hashOtpCode(code) === record.code_hash;
-
-    if (!isMatch) {
-      const updatedAttempts = (record.attempts || 0) + 1;
-      await pool.query(
-        'UPDATE phone_verification_codes SET attempts = $2 WHERE id = $1',
-        [record.id, updatedAttempts]
-      );
-
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid verification code',
-        remainingAttempts: Math.max(
-          (record.max_attempts || 5) - updatedAttempts,
-          0
-        ),
-      });
-    }
-
+    // Claim the latest code and change the account in one atomic statement.
     const updatedUserResult = await pool.query(
-      `
-      UPDATE users
-      SET phone = $2, phone_verified = TRUE, updated_at = NOW()
-      WHERE id = $1
-      RETURNING id, name, email, phone, phone_verified
-      `,
-      [userId, normalizedPhone]
+      `WITH attempt AS (
+         UPDATE phone_verification_codes
+         SET attempts = attempts + 1,
+             consumed_at = CASE WHEN code_hash = $3 THEN NOW() END
+         WHERE id = (
+           SELECT id FROM phone_verification_codes WHERE user_id = $1
+           ORDER BY created_at DESC LIMIT 1
+         ) AND phone = $2 AND consumed_at IS NULL
+           AND expires_at > NOW() AND attempts < max_attempts
+         RETURNING consumed_at
+       )
+       UPDATE users SET phone = $2, phone_verified = TRUE, updated_at = NOW()
+       WHERE id = $1 AND EXISTS (SELECT FROM attempt WHERE consumed_at IS NOT NULL)
+       RETURNING id, name, email, email_verified, phone, phone_verified`,
+      [userId, normalizedPhone, hashOtpCode(code)]
     );
 
-    await pool.query(
-      'UPDATE phone_verification_codes SET consumed_at = NOW() WHERE id = $1',
-      [record.id]
-    );
+    if (!updatedUserResult.rowCount) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired verification code. Request a new code if needed.',
+      });
+    }
 
     res.json({
       success: true,
@@ -538,6 +503,9 @@ exports.verifyPhoneCode = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ success: false, message: 'Phone number unavailable' });
+    }
     console.error('Verify phone code error:', error);
     res.status(500).json({
       success: false,
@@ -561,7 +529,7 @@ exports.sendVerificationEmail = async (req, res) => {
     await ensureEmailVerificationSchema();
 
     // Generate 6-digit code
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = crypto.randomInt(100000, 1000000).toString();
     const codeHash = hashOtpCode(code);
 
     // Set expiration to 10 minutes
@@ -634,68 +602,37 @@ exports.verifyEmail = async (req, res) => {
 
     await ensureEmailVerificationSchema();
 
-    const result = await pool.query(
-      `
-      SELECT id, code_hash, attempts, max_attempts, expires_at, verified_at
-      FROM email_verification_codes
-      WHERE email = $1
-        AND consumed_at IS NULL
-      ORDER BY created_at DESC
-      LIMIT 1
-      `,
-      [email]
+    const { rows } = await pool.query(
+      `UPDATE email_verification_codes
+       SET attempts = attempts + 1,
+           verified_at = CASE WHEN code_hash = $2 THEN NOW() END
+       WHERE id = (
+         SELECT id FROM email_verification_codes WHERE email = $1
+         ORDER BY created_at DESC LIMIT 1
+       ) AND consumed_at IS NULL AND verified_at IS NULL
+         AND expires_at > NOW() AND attempts < max_attempts
+       RETURNING id, verified_at`,
+      [email, hashOtpCode(code)]
     );
-
-    if (result.rows.length === 0) {
+    const record = rows[0];
+    if (!record?.verified_at) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid or expired verification code',
+        message: 'Invalid or expired verification code. Request a new code if needed.',
       });
     }
 
-    const record = result.rows[0];
-
-    if (new Date(record.expires_at).getTime() <= Date.now()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Verification code has expired. Please request a new code.',
-      });
-    }
-
-    if ((record.attempts || 0) >= (record.max_attempts || 5)) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many failed attempts. Request a new code.',
-      });
-    }
-
-    const isMatch = hashOtpCode(code) === record.code_hash;
-
-    if (!isMatch) {
-      const updatedAttempts = (record.attempts || 0) + 1;
+    if (req.user && normalizeEmail(req.user.email) === email) {
       await pool.query(
-        'UPDATE email_verification_codes SET attempts = $2 WHERE id = $1',
-        [record.id, updatedAttempts]
+        'UPDATE users SET email_verified = TRUE WHERE id = $1 AND lower(email) = $2',
+        [req.user.id, email]
       );
-
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid or expired verification code',
-        remainingAttempts: Math.max(
-          (record.max_attempts || 5) - updatedAttempts,
-          0
-        ),
-      });
-    }
-
-    if (!record.verified_at) {
-      await pool.query(
-        'UPDATE email_verification_codes SET verified_at = NOW() WHERE id = $1',
-        [record.id]
+    } else {
+      req.session.verifiedEmail = { id: record.id, email };
+      await new Promise((resolve, reject) =>
+        req.session.save((err) => err ? reject(err) : resolve())
       );
     }
-
-    // Email verification successful - user will be created in register endpoint
     res.json({
       success: true,
       message: 'Email verified successfully',
@@ -737,6 +674,7 @@ exports.getUserById = async (req, res, next) => {
     }
 
     const user = userResult.rows[0];
+    filterProfile(user, req.profilePrivacy);
 
     // Fetch user interests
     const interestsResult = await pool.query(
@@ -763,7 +701,7 @@ exports.getCurrentUser = async (req, res, next) => {
   try {
     // Fetch user
     const userResult = await pool.query(
-      `SELECT id, name, email, phone, phone_verified, neighborhood, location_lat, location_lng,
+      `SELECT id, name, email, email_verified, phone, phone_verified, neighborhood, location_lat, location_lng,
               profile_image_url, rating, total_ratings, completed_trades, created_at
        FROM users
        WHERE id = $1`,

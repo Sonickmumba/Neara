@@ -1,4 +1,6 @@
 const pool = require('../config/database');
+const { filterProfile } = require('../middleware/profilePrivacy');
+const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
 const { calculateUserBadges } = require('../utils/helpers');
 const {
   uploadToCloudinary,
@@ -314,6 +316,7 @@ exports.getUserProfile = async (req, res, next) => {
     }
 
     const user = rows[0];
+    filterProfile(user, req.profilePrivacy);
 
     const { rows: activeListings } = await pool.query(
       `
@@ -341,7 +344,7 @@ exports.getUserProfile = async (req, res, next) => {
 exports.updateUserProfile = async (req, res, next) => {
   try {
     const userId = req.user?.id || req.user?.userId;
-    const { name, phone, bio, neighborhood, profile_image_url } = req.body;
+    const { name, phone, bio, neighborhood } = req.body;
 
     if (!userId) {
       return res.status(401).json({
@@ -359,6 +362,7 @@ exports.updateUserProfile = async (req, res, next) => {
       values.push(name);
     }
     if (phone !== undefined) {
+      updates.push(`phone_verified = CASE WHEN phone IS DISTINCT FROM $${idx} THEN FALSE ELSE phone_verified END`);
       updates.push(`phone = $${idx++}`);
       values.push(phone || null);
     }
@@ -369,10 +373,6 @@ exports.updateUserProfile = async (req, res, next) => {
     if (neighborhood) {
       updates.push(`neighborhood = $${idx++}`);
       values.push(neighborhood);
-    }
-    if (profile_image_url) {
-      updates.push(`profile_image_url = $${idx++}`);
-      values.push(profile_image_url);
     }
 
     if (!updates.length) {
@@ -395,7 +395,7 @@ exports.updateUserProfile = async (req, res, next) => {
 
     const { rows } = await pool.query(
       `
-      SELECT id, name, email, phone, bio, neighborhood, profile_image_url
+      SELECT id, name, email, phone, phone_verified, bio, neighborhood, profile_image_url
       FROM users
       WHERE id = $1
       `,
@@ -442,7 +442,7 @@ exports.updateAvatar = async (req, res, next) => {
 
     const uploaded = await uploadToCloudinary(
       req.file.buffer,
-      'neara-avatars',
+      `neara-avatars/${userId}`,
       {
         transformation: avatarTransformation,
       }
@@ -458,7 +458,7 @@ exports.updateAvatar = async (req, res, next) => {
     if (oldUrl && oldUrl.includes('/neara-avatars/')) {
       // Extract public_id from URL: everything after /upload/ up to (not including) the file extension
       const match = oldUrl.match(/\/upload\/(?:v\d+\/)?(.+)\.[^.]+$/);
-      if (match) {
+      if (match && match[1].startsWith(`neara-avatars/${userId}/`)) {
         deleteFromCloudinary(match[1]).catch((err) =>
           console.error('Failed to delete old avatar from Cloudinary:', err)
         );
@@ -586,7 +586,7 @@ exports.getUserListings = async (req, res, next) => {
 
     let query = `
       SELECT *
-      FROM listings
+      FROM ${publicListingsSql()} l
       WHERE user_id = $1
     `;
     const params = [userId];
@@ -599,6 +599,7 @@ exports.getUserListings = async (req, res, next) => {
     query += ` ORDER BY created_at DESC`;
 
     const { rows } = await pool.query(query, params);
+    rows.forEach(sanitizeListing);
 
     res.json({
       success: true,

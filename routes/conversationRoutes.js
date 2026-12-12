@@ -37,6 +37,12 @@ router.patch(
 );
 
 // Upload attachment (image or document) to Cloudinary
+router.get(
+  '/:conversationId/attachments/:messageId',
+  validateConversationId,
+  conversationsController.downloadAttachment
+);
+
 router.post(
   '/:conversationId/attachments',
   validateConversationId,

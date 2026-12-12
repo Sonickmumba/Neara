@@ -1,3 +1,4 @@
+const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
 const pool = require('../config/database');
 const { timeAgo, toFiniteNumberOrNull } = require('../utils/helpers');
 const {
@@ -52,7 +53,7 @@ exports.getRecentActivity = async (req, res, next) => {
             ${listingDistanceKmExpression(usePostgis, '$1', '$2')}
           ) AS distance_km
 
-        FROM listings l
+        FROM ${publicListingsSql(usePostgis, { lat: '$1', lng: '$2', radius: '10' })} l
         JOIN users u ON l.user_id = u.id
         WHERE l.status = 'active'
           AND l.user_id <> $3
@@ -75,7 +76,7 @@ exports.getRecentActivity = async (req, res, next) => {
     const listings = pageRows.map((listing) => {
       const distanceKm = toFiniteNumberOrNull(listing.distance_km);
       const publicListing = { ...listing };
-      delete publicListing.location_geog;
+      sanitizeListing(publicListing);
 
       return {
         ...publicListing,
@@ -165,7 +166,7 @@ exports.getTrendingListings = async (req, res, next) => {
         u.neighborhood AS author_neighborhood,
         u.rating AS author_rating,
         u.profile_image_url AS author_image
-      FROM listings l
+      FROM ${publicListingsSql()} l
       JOIN users u ON l.user_id = u.id
       WHERE l.status = 'active'
       ORDER BY l.responses_count DESC, l.created_at DESC
@@ -175,7 +176,7 @@ exports.getTrendingListings = async (req, res, next) => {
     );
 
     const listings = result.rows.map((listing) => ({
-      ...listing,
+      ...sanitizeListing(listing),
       timeAgo: timeAgo(listing.created_at),
     }));
 

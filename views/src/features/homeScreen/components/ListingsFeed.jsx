@@ -79,7 +79,7 @@ export function ListingsFeed({ listings }) {
                     />
                   </div>
                   <div className="text-xs text-gray-500 mt-1">
-                    {listing.neighborhood} •{' '}
+                    {listing.neighborhood && `${listing.neighborhood} • `}
                     {listing.distance != null
                       ? `${listing.distance} km`
                       : 'Distance unknown'}{' '}

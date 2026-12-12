@@ -1,6 +1,7 @@
 const express = require('express');
 const usersController = require('../controllers/usersController');
 const ensureAuth = require('../middleware/auth');
+const { profilePrivacy } = require('../middleware/profilePrivacy');
 const { upload } = require('../utils/imageService');
 const {
   validateUpdateUser,
@@ -23,6 +24,7 @@ router.patch(
 );
 
 // Get user profile
+router.param('userId', profilePrivacy);
 router.get('/:userId', usersController.getUserProfile);
 
 // Update user profile

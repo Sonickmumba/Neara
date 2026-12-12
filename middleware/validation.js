@@ -6,14 +6,12 @@ const { body, param, query, validationResult } = require('express-validator');
 const handleValidationErrors = (req, res, next) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    console.log('Validation errors:', errors.array()); // Log for debugging
     return res.status(400).json({
       success: false,
       message: 'Validation failed',
       errors: errors.array().map((err) => ({
-        field: err.param,
+        field: err.path,
         message: err.msg,
-        value: err.value,
       })),
     });
   }
@@ -235,7 +233,7 @@ const validateUpdateUser = [
     .isLength({ min: 2, max: 100 })
     .withMessage('Name must be between 2 and 100 characters'),
   body('phone')
-    .optional()
+    .optional({ values: 'null' })
     .trim()
     .matches(/^[0-9\s\-\+\(\)]+$/)
     .withMessage('Invalid phone number format'),
@@ -363,18 +361,11 @@ const validateSendMessage = [
     .trim()
     .isLength({ max: 5000 })
     .withMessage('Message too long'),
-  body('attachment_url')
-    .optional()
-    .isURL()
-    .withMessage('Invalid attachment URL'),
-  body('attachment_type')
-    .optional()
-    .isIn(['image', 'document'])
-    .withMessage('attachment_type must be "image" or "document"'),
+  body('attachment_id').optional().isString().isUUID().withMessage('Invalid attachment ID'),
   body().custom((_, { req }) => {
     const textValue = req.body.content || req.body.message;
     const hasText = textValue && String(textValue).trim();
-    const hasAttachment = req.body.attachment_url;
+    const hasAttachment = req.body.attachment_id;
     if (!hasText && !hasAttachment) {
       throw new Error('Message must have content or an attachment');
     }
@@ -398,8 +389,7 @@ const validateCreateTrade = [
     .isUUID()
     .withMessage('Invalid listing ID'),
   body('ownerId')
-    .notEmpty()
-    .withMessage('Owner ID is required')
+    .optional()
     .isUUID()
     .withMessage('Invalid owner ID'),
   body('requesterOffer')
