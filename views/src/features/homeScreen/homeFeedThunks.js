@@ -4,9 +4,10 @@ import apiClient from '../../services/api';
 export const fetchHomeFeed = createAsyncThunk(
   'homeFeed/fetchHomeFeed',
   async ({ cursor } = {}, { getState, signal, rejectWithValue }) => {
+    const personalized = getState().homeFeed.activeTab === 'forYou';
     const type = { offers: 'offer', needs: 'need' }[getState().homeFeed.activeTab];
     try {
-      const response = await apiClient.get('/api/listings', {
+      const response = await apiClient.get(personalized ? '/api/listings/recommendations' : '/api/listings', {
         params: { type, ...cursor }, signal,
       });
       return response.data;

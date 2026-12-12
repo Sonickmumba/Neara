@@ -27,7 +27,10 @@ const navItems = [
     state: { selectedUserId: 'me' },
     isActive: (pathname) =>
       pathname.startsWith('/homeFeed/user-profile') ||
-      pathname.startsWith('/homeFeed/settings'),
+      pathname.startsWith('/homeFeed/settings') ||
+      pathname.startsWith('/homeFeed/interests') ||
+      pathname.startsWith('/homeFeed/matches/') ||
+      pathname.startsWith('/homeFeed/safety'),
   },
 ];
 

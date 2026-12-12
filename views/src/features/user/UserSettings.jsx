@@ -98,6 +98,7 @@ export function UserSettingsScreen() {
     trades: true,
     reviews: true,
     listings: true,
+    matches: false,
     community: false,
     ...safeParse(localStorage.getItem(NOTIFICATION_PREFS_KEY + currentUser?.id), {}),
   }));
@@ -712,6 +713,11 @@ export function UserSettingsScreen() {
                 </div>
 
                 <div className="px-6 py-4 flex items-center justify-between gap-3">
+                  <span className="font-medium text-gray-900">In-app alerts for matching offers and needs</span>
+                  <Toggle checked={notifications.matches}
+                    onChange={matches => setNotifications(prev => ({ ...prev, matches }))} />
+                </div>
+                <div className="px-6 py-4 flex items-center justify-between gap-3">
                   <span className="font-medium text-gray-900">In-app alerts for new neighborhood listings</span>
                   <Toggle checked={notifications.listings}
                     onChange={listings => setNotifications(prev => ({ ...prev, listings }))} />
@@ -882,6 +888,12 @@ export function UserSettingsScreen() {
                   />
                 </div>
               </fieldset>
+              <button onClick={() => navigate('/homeFeed/interests', { state: { fromSettings: true } })}
+                className="flex gap-3 w-full items-center text-left p-6 border-t hover:bg-gray-50">
+                <Globe className="text-gray-500" size={20} />
+                <span className="flex-1">Feed interests</span>
+                <ChevronRight size={18} />
+              </button>
               <button onClick={() => navigate('/homeFeed/safety')}
                 className="flex gap-3 w-full items-center text-left p-6 border-t hover:bg-gray-50">
                 <Shield className="text-gray-500" size={20} />

@@ -39,6 +39,8 @@ const ResetPasswordPage = lazyNamed(
   () => import('./features/loginSignup/ResetPasswordPage'),
   'ResetPasswordPage'
 );
+const FeedInterests = lazyNamed(() => import('./features/interest/FeedInterests'), 'FeedInterests');
+const ListingMatches = lazyNamed(() => import('./features/homeScreen/components/HomeSearchResult'), 'ListingMatches');
 const SafetyPage = lazyNamed(() => import('./features/user/SafetyPage'), 'SafetyPage');
 const NotificationsPage = lazyNamed(() => import('./components/NotificationsPanel'), 'NotificationsPage');
 const HomeFeed = lazyNamed(
@@ -210,6 +212,8 @@ function App() {
                 </RequireAuth>
               }
             />
+            <Route path="interests" element={<RequireAuth><FeedInterests /></RequireAuth>} />
+            <Route path="matches/:listingId" element={<RequireAuth><ListingMatches /></RequireAuth>} />
             <Route path="safety" element={<RequireAuth><SafetyPage /></RequireAuth>} />
             <Route
               path="notifications"

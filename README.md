@@ -251,6 +251,14 @@ Use Settings > Safety, blocks and reports for the review queue. A decision requi
 
 Blocking stops new contact, trade proposals and listing alerts in both directions. Signed-in accounts no longer see each other's profiles or listings. Existing chats remain readable and accepted trades can be completed or cancelled. Public listings remain visible to signed-out visitors.
 
+## Phase 4 rollout
+
+After Phase 3, run `npm run db:migrate:phase4` before deploying the new server and client. Fresh databases use `db/schema.sql`. The migration adds an opt-in notification setting, a PostgreSQL English title-normalization function and a partial GIN index. Schedule index creation during a low-write period on large databases.
+
+- Home > For You ranks direct matches first, then interest matches, then distance bands (5 and 25 km) and recency. It includes the latest 500 eligible listings plus direct matches across all active listings. All, Offers and Needs stay chronological.
+- A direct match is an active listing from another account with the opposite type, same category and at least one meaningful shared title word. Title matching uses English stemming, not semantic or multilingual similarity. Open one of your active listings to see just its matches.
+- Change interests from For You or Settings > Feed interests. Empty preferences are allowed. Settings > Notifications controls in-app match alerts, off by default. Creating a listing can generate one alert per recipient even if saved searches and neighborhood alerts also match.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.

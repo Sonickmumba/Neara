@@ -6,7 +6,7 @@ const { Pool } = require('pg');
 const express = require('express');
 
 // Opt in to a local database with PostGIS. No live provider calls or real user data.
-test('Phase 1 through 3 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
+test('Phase 1 through 4 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
   require('dotenv').config({ quiet: true });
   const host = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).hostname : process.env.DB_HOST || 'localhost';
@@ -32,6 +32,7 @@ test('Phase 1 through 3 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
 
   await pool.query(readFileSync('db/migration_phase3.sql', 'utf8'));
 
+  await pool.query(readFileSync('db/migration_phase4.sql', 'utf8'));
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
   };
@@ -350,6 +351,106 @@ test('Phase 1 through 3 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
     await block(other,buyer,'DELETE');
     assert.equal((await request(buyer, route)).data.contactBlocked, false);
     assert.equal((await request(buyer, 'listings/' + listingId)).status, 200);
+  });
+
+  await t.test('recommendations use editable interests, private signals and stable ranked pages', async () => {
+    const url = 'listings/recommendations';
+    const edit = interests => request(owner, 'users/interests', { interests }, 'PUT');
+    assert.equal((await request('guest', url)).status, 401);
+    assert.equal((await request('guest', 'users/interests')).status, 401);
+    assert.equal((await edit(['tech'])).status, 200);
+    assert.equal((await edit(['invalid'])).status, 400);
+    assert.equal((await edit(['food','food'])).status, 400);
+    const prefs = (await request(owner, 'users/interests')).data;
+    assert.deepEqual(prefs.filter(i => i.selected).map(i => i.id), ['tech']);
+    const incoming = await request(other, 'listings', { type:'offer', category:'goods',
+      title:'Laptop computer', description:'Computer with case' });
+    const first = await request(owner, url + '?limit=2');
+    assert.equal(first.status, 200);
+    assert.equal(first.data[0].id, incoming.data.id);
+    assert.equal(first.data[0].recommendation_reason, 'Tech & Electronics');
+    const seen = new Set(first.data.map(item => item.id));
+    let cursor = first.nextCursor;
+    assert.ok(cursor);
+    while (cursor) {
+      const page = await request(owner, url + '?limit=7&' + new URLSearchParams(cursor));
+      assert.equal(page.status, 200);
+      for (const row of page.data) {
+        assert.notEqual(row.user_id, owner);
+        assert.ok(!seen.has(row.id));
+        seen.add(row.id);
+      }
+      cursor = page.nextCursor;
+    }
+    assert.ok(seen.size >= 25);
+    assert.equal((await request(owner, url + '?beforeRank=3')).status, 400);
+    assert.equal((await edit([])).status, 200);
+    assert.ok((await request(owner, url)).data.length);
+  });
+
+  await t.test('opposite listings match by topic and opt-in alerts are deduplicated', async () => {
+    const url = 'listings/recommendations';
+    const post = async (id, type, title, category='goods') => {
+      const result = await request(id, 'listings', { type, category, title, description:'A fixture for matching' });
+      assert.equal(result.status, 201);
+      return result.data.id;
+    };
+    const alerts = async id => (await pool.query(
+      'SELECT title FROM notifications WHERE reference_id=$1 AND user_id=$2', [id, buyer])).rows;
+    const own = await post(buyer, 'need', 'Wanted camping tents');
+    const matches = url + '?listingId=' + own;
+    assert.equal((await request(other, matches)).status, 404);
+    assert.equal((await request(buyer, 'users/settings')).data.notifications.matches, false);
+    const earlier = await post(owner,'offer','Blue camping tent');
+    assert.deepEqual(await alerts(earlier), []);
+    const prefs = await request(buyer,'users/settings',{ notifications:{ matches:true } },'PATCH');
+    assert.equal(prefs.data.notifications.matches, true);
+    assert.equal((await request(buyer,'listings/saved-searches',{ search:'tent' })).status, 201);
+    await post(other,'need','Second camping tent');
+    await post(other,'offer','Camping tent repair','services');
+    await post(other,'offer','Wanted books');
+    await post(buyer,'offer','Spare camping tent');
+    const exact = await post(other,'offer','Camping tent for sale');
+    assert.deepEqual(await alerts(exact), [{ title:'New match for your listing' }]);
+    const results = await request(buyer, matches);
+    assert.deepEqual(new Set(results.data.map(row => row.id)), new Set([exact,earlier]));
+    assert.equal(results.data.find(row => row.id === earlier).distance, null);
+    const ranked = await request(buyer, url);
+    assert.equal(ranked.data[0].id, exact);
+    assert.equal(ranked.data[0].recommendation_reason, 'Matches: Wanted camping tents');
+    assert.ok((await request(owner, url + '?listingId=' + earlier)).data.some(row => row.id === own));
+    await request(buyer,'safety/blocks/' + other, {}, 'PUT');
+    const blocked = await post(other,'offer','Extra tents for sale');
+    assert.deepEqual(await alerts(blocked), []);
+    assert.deepEqual((await request(buyer, matches)).data.map(row => row.id), [earlier]);
+    await request(buyer,'safety/blocks/' + other, {}, 'DELETE');
+    await pool.query('UPDATE listings SET moderation_hidden_at=NOW() WHERE id=$1', [earlier]);
+    await pool.query('UPDATE listings SET expires_at=NOW() WHERE id=$1', [exact]);
+    await request(other, 'listings/' + blocked, { status:'cancelled' }, 'PUT');
+    assert.equal((await request(buyer, matches)).data.length, 0);
+    await request(buyer, 'listings/' + own, { status:'cancelled' }, 'PUT');
+    assert.equal((await request(buyer, matches)).status, 404);
+  });
+
+  await t.test('older direct matches survive the recent pool cutoff until reserved', async () => {
+    const viewer = randomUUID();
+    await pool.query(`INSERT INTO users(id,name,email,password_hash)
+      VALUES ($1,'New viewer','new-viewer@example.org','test')`, [viewer]);
+    const need = randomUUID();
+    const offer = randomUUID();
+    await pool.query(`INSERT INTO listings (id,user_id,type,category,title,description,created_at)
+      VALUES ($1,$2,'need','goods','Electric drill wanted','Test description',NOW()),
+             ($3,$4,'offer','goods','Cordless drill','Test description',NOW() - INTERVAL '2 days')`,
+      [need, viewer, offer, other]);
+    await pool.query(`INSERT INTO listings (id,user_id,type,category,title,description)
+      SELECT gen_random_uuid()::text,$1,'offer','goods','Office chair ' || i,'Test description'
+      FROM generate_series(1,505) i`, [other]);
+    const url = 'listings/recommendations';
+    assert.equal((await request(viewer,url + '?limit=1')).data[0].id, offer);
+    await pool.query(`INSERT INTO trades(id, listing_id, requester_id, owner_id, status, requester_offer)
+      VALUES ($1,$2,$3,$4,'accepted','Another item')`, [randomUUID(),offer,owner,other]);
+    assert.deepEqual((await request(viewer, url + '?listingId=' + need)).data, []);
+    assert.equal((await request(other, url + '?listingId=' + offer)).status, 404);
   });
 
   await t.test('private upload is bound to the sender, conversation and a single message', async () => {

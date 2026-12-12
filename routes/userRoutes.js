@@ -13,6 +13,10 @@ const router = express.Router();
 // All routes are protected
 router.use(ensureAuth);
 
+const preferences = require('../controllers/recommendationsController');
+router.get('/interests', preferences.getInterests);
+router.put('/interests', preferences.updateInterests);
+
 // Get own settings
 router.get('/settings', usersController.getUserSettings);
 

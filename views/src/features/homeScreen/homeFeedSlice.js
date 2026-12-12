@@ -4,7 +4,9 @@ import { createSlice, createEntityAdapter } from '@reduxjs/toolkit';
 export const homeFeedAdapter = createEntityAdapter({
   selectId: (listing) => listing.id ?? listing._id,
   sortComparer: (a, b) => {
-    // Ensure newest listings appear first
+    const rank = (b.recommendation_rank ?? 0) - (a.recommendation_rank ?? 0);
+    if (rank) return rank;
+    // Keep chronological feeds and ties newest first.
     const aTime = a?.created_at ? new Date(a.created_at).getTime() : 0;
     const bTime = b?.created_at ? new Date(b.created_at).getTime() : 0;
     return bTime - aTime;

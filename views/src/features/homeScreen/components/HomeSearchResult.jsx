@@ -1,12 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, BellPlus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { toast } from 'sonner';
 import apiClient from '../../../services/api';
 import { ListingPages } from './ListingPages';
 
-function SearchResults({ search, type, category, radius, lat, lng }) {
+export function ListingMatches() {
+  const { listingId } = useParams();
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  return (
+    <main className="bg-gray-50 min-h-screen pb-24">
+      <header className="bg-white border-b flex gap-3 p-4 items-center sticky top-0 z-10">
+        <button title="Back to listing" onClick={() => state?.title ? navigate(-1)
+          : navigate('/homeFeed/listing-details/' + listingId)}><ArrowLeft size={20} /></button>
+        <div className="min-w-0">
+          <h2>Listing matches</h2>
+          {state?.title && <p className="truncate text-sm text-gray-600">{state.title}</p>}
+        </div>
+      </header>
+      <SearchResults key={listingId} listingId={listingId} />
+    </main>
+  );
+}
+
+function SearchResults({ search, type, category, radius, lat, lng, listingId }) {
   const [page, setPage] = useState({ listings: [], loading: true });
   const request = useRef();
   const load = useCallback(async cursor => {
@@ -15,8 +34,8 @@ function SearchResults({ search, type, category, radius, lat, lng }) {
     request.current = controller;
     setPage(prev => ({ ...prev, loading: true, error: null }));
     try {
-      const { data } = await apiClient.get('/api/listings', {
-        params: { search, type, category, radius: radius || undefined, lat, lng, ...cursor },
+      const { data } = await apiClient.get(listingId ? '/api/listings/recommendations' : '/api/listings', {
+        params: listingId ? { listingId, ...cursor } : { search, type, category, radius: radius || undefined, lat, lng, ...cursor },
         signal: controller.signal,
       });
       if (!controller.signal.aborted) {
@@ -31,16 +50,19 @@ function SearchResults({ search, type, category, radius, lat, lng }) {
         ...prev, loading: false, error: err.response?.data?.message || 'Could not load listings.',
       }));
     }
-  }, [search, type, category, radius, lat, lng]);
+  }, [search, type, category, radius, lat, lng, listingId]);
 
   useEffect(() => {
-    const timer = setTimeout(() => load(), 300);
+    const timer = setTimeout(() => load(), listingId ? 0 : 300);
     return () => {
       clearTimeout(timer);
       request.current?.abort();
     };
-  }, [load]);
+  }, [load, listingId]);
 
+  if (listingId && !page.loading && !page.error && !page.listings.length) {
+    return <p className="text-center text-gray-600 py-10">No matching listings yet.</p>;
+  }
   return <ListingPages {...page} load={load} />;
 }
 
