@@ -1,3 +1,4 @@
+const { blockedSql, isBlocked } = require('../utils/communitySafety');
 const pool = require('../config/database');
 const { publicListingsSql } = require('../utils/publicListings');
 const { generateId, timeAgo } = require('../utils/helpers');
@@ -51,6 +52,7 @@ exports.ensureConversationParticipant = async (req, res, next) => {
       FROM conversations
       WHERE id = $1
         AND (participant1_id = $2 OR participant2_id = $2)
+        AND NOT ${blockedSql('participant1_id','participant2_id')}
       LIMIT 1
       `,
       [conversationId, userId]
@@ -309,6 +311,9 @@ exports.getOrCreateConversation = async (req, res, next) => {
         message: 'Cannot conversate with yourself!',
       });
     }
+    if (await isBlocked(pool, userId, participantId)) {
+      return res.status(403).json({ message: 'Messaging unavailable.' });
+    }
     // check if conversation already exist
     const conversationResult = await pool.query(
       `SELECT * FROM conversations WHERE listing_id = $1 AND ((participant1_id = $2 AND participant2_id = $3) OR (participant1_id = $4 AND participant2_id = $5))`,
@@ -512,7 +517,8 @@ exports.sendMessage = async (req, res, next) => {
 
     // check if user is part of the conversation
     const conversationResult = await client.query(
-      `SELECT * FROM conversations WHERE id = $1 AND (participant1_id = $2 OR participant2_id = $3)`,
+      `SELECT * FROM conversations WHERE id = $1 AND (participant1_id = $2 OR participant2_id = $3)
+       AND NOT ${blockedSql('participant1_id','participant2_id')}`,
       [conversationId, userId, userId]
     );
     if (conversationResult.rows.length === 0) {
@@ -754,6 +760,7 @@ exports.getConversationById = async (req, res, next) => {
       `
       SELECT
         c.id,
+        ${blockedSql('c.participant1_id','c.participant2_id')} AS contact_blocked,
         l.id AS listing_id,
         l.user_id AS listing_owner_id,
         l.title AS listing_title,
@@ -794,6 +801,7 @@ exports.getConversationById = async (req, res, next) => {
       success: true,
       data: {
         id: rows[0].id,
+        contactBlocked: rows[0].contact_blocked,
         partner: {
           id: rows[0].partner_id,
           name: rows[0].partner_name,

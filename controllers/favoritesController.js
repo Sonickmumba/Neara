@@ -23,8 +23,8 @@ exports.addFavorite = async (req, res, next) => {
 
     /* 1️⃣ Check if listing exists */
     const listingResult = await pool.query(
-      'SELECT id FROM listings WHERE id = $1',
-      [listingId]
+      `SELECT id FROM ${publicListingsSql(false, null, '$2')} l WHERE id = $1`,
+      [listingId, userId]
     );
 
     if (listingResult.rows.length === 0) {
@@ -117,7 +117,7 @@ exports.getUserFavorites = async (req, res, next) => {
         (u.email_verified AND u.phone_verified AND u.phone IS NOT NULL) AS isverified,
         COALESCE(conversation_counts.conversation_count, 0) as responses_count
       FROM favorites f
-      JOIN ${publicListingsSql()} l ON f.listing_id = l.id
+      JOIN ${publicListingsSql(false, null, '$1')} l ON f.listing_id = l.id
       JOIN users u ON l.user_id = u.id
       LEFT JOIN (
         SELECT listing_id, COUNT(*) as conversation_count 
@@ -187,8 +187,8 @@ exports.getFavoritesCount = async (req, res, next) => {
     const result = await pool.query(
       `
       SELECT COUNT(*)::int AS count
-      FROM favorites
-      WHERE user_id = $1
+      FROM favorites f JOIN ${publicListingsSql(false, null, '$1')} l ON l.id=f.listing_id
+      WHERE f.user_id = $1 AND l.status='active'
       `,
       [userId]
     );

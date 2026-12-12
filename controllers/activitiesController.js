@@ -53,7 +53,7 @@ exports.getRecentActivity = async (req, res, next) => {
             ${listingDistanceKmExpression(usePostgis, '$1', '$2')}
           ) AS distance_km
 
-        FROM ${publicListingsSql(usePostgis, { lat: '$1', lng: '$2', radius: '10' })} l
+        FROM ${publicListingsSql(usePostgis, { lat: '$1', lng: '$2', radius: '10' }, '$3')} l
         JOIN users u ON l.user_id = u.id
         WHERE l.status = 'active'
           AND l.user_id <> $3
@@ -166,13 +166,13 @@ exports.getTrendingListings = async (req, res, next) => {
         u.neighborhood AS author_neighborhood,
         u.rating AS author_rating,
         u.profile_image_url AS author_image
-      FROM ${publicListingsSql()} l
+      FROM ${publicListingsSql(false, null, '$2')} l
       JOIN users u ON l.user_id = u.id
       WHERE l.status = 'active'
       ORDER BY l.responses_count DESC, l.created_at DESC
       LIMIT $1
       `,
-      [limit]
+      [limit, req.user?.id ?? null]
     );
 
     const listings = result.rows.map((listing) => ({

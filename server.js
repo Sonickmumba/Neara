@@ -1,3 +1,4 @@
+const { blockedSql } = require('./utils/communitySafety');
 const express = require('express');
 const path = require('path');
 
@@ -209,6 +210,7 @@ app.use(['/api/push/subscribe', '/api/push/unsubscribe'], pushLimiter);
 app.use('/api/auth', authRoutes);
 app.use('/api/listings', listingsRoutes);
 app.use('/api/users', usersRoutes);
+app.use('/api/safety', require('./routes/safetyRoutes'));
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/conversations', conversationRoutes);
 app.use('/api/reviews', reviewRoutes);
@@ -237,6 +239,16 @@ const socketMeta = new Map();
 // Expose presenceMap on the io instance so controllers can gate push notifications
 // without importing server.js (avoids circular deps).
 io.presenceMap = presenceMap;
+io.closeBlockedRoom = (conversationId) => {
+  io.to(conversationId).emit('contact_unavailable', { conversationId });
+  io.in(conversationId).socketsLeave(conversationId);
+  for (const sockets of presenceMap.get(conversationId)?.values() || []) {
+    for (const id of sockets) {
+      if (socketMeta.get(id)?.conversationId === conversationId) socketMeta.delete(id);
+    }
+  }
+  presenceMap.delete(conversationId);
+};
 
 function addPresence(conversationId, userId, socketId) {
   if (!presenceMap.has(conversationId))
@@ -274,6 +286,7 @@ async function canAccessConversation(conversationId, userId) {
     FROM conversations
     WHERE id = $1
       AND (participant1_id = $2 OR participant2_id = $2)
+      AND NOT ${blockedSql('participant1_id','participant2_id')}
     LIMIT 1
     `,
     [conversationId, userId]

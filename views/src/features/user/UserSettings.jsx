@@ -882,6 +882,12 @@ export function UserSettingsScreen() {
                   />
                 </div>
               </fieldset>
+              <button onClick={() => navigate('/homeFeed/safety')}
+                className="flex gap-3 w-full items-center text-left p-6 border-t hover:bg-gray-50">
+                <Shield className="text-gray-500" size={20} />
+                <span className="flex-1">Safety, blocks and reports</span>
+                <ChevronRight size={18} />
+              </button>
             </div>
 
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">

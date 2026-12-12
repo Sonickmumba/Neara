@@ -1,3 +1,4 @@
+const { isBlocked } = require('../utils/communitySafety');
 const pool = require('../config/database');
 const { generateId } = require('../utils/helpers');
 
@@ -10,11 +11,11 @@ exports.createTrade = async (req, res, next) => {
     await client.query('BEGIN');
     // Serialize proposals and acceptance on the listing, including concurrent requests.
     const { rows } = await client.query(
-      "SELECT user_id FROM listings WHERE id = $1 AND status = 'active' AND expires_at > NOW() FOR UPDATE",
+      "SELECT user_id FROM listings WHERE id = $1 AND status = 'active' AND expires_at > NOW() AND moderation_hidden_at IS NULL FOR UPDATE",
       [listingId]
     );
     const ownerId = rows[0]?.user_id;
-    if (!ownerId) {
+    if (!ownerId || await isBlocked(client, requesterId, ownerId)) {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: 'Listing unavailable' });
     }
@@ -148,7 +149,7 @@ exports.updateTradeStatus = async (req, res, next) => {
       await client.query('BEGIN');
 
       const tradeResult = await client.query(
-        `SELECT t.*, l.expires_at <= NOW() AS expired, l.status AS listing_status FROM trades t
+        `SELECT t.*, l.moderation_hidden_at, l.expires_at <= NOW() AS expired, l.status AS listing_status FROM trades t
          JOIN listings l ON l.id = t.listing_id AND l.user_id = t.owner_id
          WHERE t.id = $1 AND (t.requester_id = $2 OR t.owner_id = $2)
          FOR UPDATE OF l, t`,
@@ -180,7 +181,8 @@ exports.updateTradeStatus = async (req, res, next) => {
         });
       }
 
-      if ((status === 'accepted' && trade.expired) ||
+      if ((status === 'accepted' && (trade.expired || trade.moderation_hidden_at ||
+          await isBlocked(client, trade.requester_id, trade.owner_id))) ||
           (status !== 'cancelled' && trade.listing_status !== 'active')) {
         await client.query('ROLLBACK');
         return res.status(409).json({ success: false, message: 'Listing unavailable' });

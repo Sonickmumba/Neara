@@ -158,7 +158,7 @@ exports.getAllListings = async (req, res, next) => {
         u.profile_image_url as profile_image_url,
         ${distanceSelect},
         COALESCE(cc.count, 0) AS responses_count
-      FROM ${publicListingsSql(usePostgis, radiusFilter)} l
+      FROM ${publicListingsSql(usePostgis, radiusFilter, '$1')} l
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*) FROM conversations c WHERE c.listing_id = l.id
@@ -243,6 +243,7 @@ exports.getListingsById = async (req, res, next) => {
       : 'NULL::double precision AS distance';
 
     const params = hasLocation ? [id, refLat, refLng] : [id];
+    const viewer = '$' + params.push(req.user?.id ?? null);
 
     const { rows } = await pool.query(
       `
@@ -257,7 +258,7 @@ exports.getListingsById = async (req, res, next) => {
         u.profile_image_url AS profile_image_url,
         COALESCE(cc.count, 0) AS responses_count,
         ${distanceExpr}
-      FROM ${publicListingsSql(usePostgis)} l
+      FROM ${publicListingsSql(usePostgis, null, viewer)} l
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*) FROM conversations c WHERE c.listing_id = l.id
@@ -302,11 +303,11 @@ exports.getSimilarListings = async (req, res, next) => {
     const baseListingResult = await pool.query(
       `
       SELECT id
-      FROM listings
+      FROM ${publicListingsSql(false, null, '$2')} visible
       WHERE id = $1
       LIMIT 1
       `,
-      [id]
+      [id, req.user?.id ?? null]
     );
 
     if (!baseListingResult.rows.length) {
@@ -338,7 +339,7 @@ exports.getSimilarListings = async (req, res, next) => {
       `
       WITH base AS (
         SELECT id, user_id, category, type, ${baseLocationSelect}
-        FROM ${publicListingsSql(usePostgis)} base_listing
+        FROM ${publicListingsSql(usePostgis, null, '$3')} base_listing
         WHERE id = $1
       )
       SELECT
@@ -369,7 +370,7 @@ exports.getSimilarListings = async (req, res, next) => {
           END
         ) AS similarity_score
       FROM base b
-      JOIN ${publicListingsSql(usePostgis)} l ON l.id <> b.id
+      JOIN ${publicListingsSql(usePostgis, null, '$3')} l ON l.id <> b.id
       JOIN users u ON l.user_id = u.id
       LEFT JOIN LATERAL (
         SELECT COUNT(*)
@@ -381,7 +382,7 @@ exports.getSimilarListings = async (req, res, next) => {
       ORDER BY similarity_score DESC, distance ASC NULLS LAST, l.created_at DESC
       LIMIT $2
       `,
-      [id, limit]
+      [id, limit, req.user?.id ?? null]
     );
 
     rows.forEach((listing) => {
@@ -549,7 +550,7 @@ async function changeOwnedListing(req, res, sql, params, deleting = false) {
   try {
     await client.query('BEGIN');
     const { rows } = await client.query(
-      'SELECT status FROM listings WHERE id=$1 AND user_id=$2 FOR UPDATE',
+      'SELECT status FROM listings WHERE id=$1 AND user_id=$2 AND moderation_hidden_at IS NULL FOR UPDATE',
       [req.params.id, req.user.id]
     );
     if (!rows.length) {
