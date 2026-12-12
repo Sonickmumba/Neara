@@ -236,9 +236,15 @@ const presenceMap = new Map();
 // Map<socketId, { userId, conversationId }>
 const socketMeta = new Map();
 
-// Expose presenceMap on the io instance so controllers can gate push notifications
-// without importing server.js (avoids circular deps).
-io.presenceMap = presenceMap;
+// Online presence includes background tabs; only visible chats suppress push.
+io.isConversationVisible = (conversationId, userId) => {
+  const sockets = presenceMap.get(conversationId)?.get(String(userId));
+  for (const id of sockets || []) {
+    const meta = socketMeta.get(id);
+    if (meta?.conversationId === conversationId && meta.visible) return true;
+  }
+  return false;
+};
 io.closeBlockedRoom = (conversationId) => {
   io.to(conversationId).emit('contact_unavailable', { conversationId });
   io.in(conversationId).socketsLeave(conversationId);
@@ -322,10 +328,11 @@ io.on('connection', (socket) => {
       return;
     }
 
+    if (!socket.connected) return;
     socket.join(conversationId);
 
     addPresence(conversationId, userId, socket.id);
-    socketMeta.set(socket.id, { userId, conversationId });
+    socketMeta.set(socket.id, { userId, conversationId, visible: data?.visible !== false });
 
     // Tell the joiner who else is already online in this conversation
     const onlineNow = getOnlineUserIds(conversationId, userId);
@@ -335,6 +342,13 @@ io.on('connection', (socket) => {
     socket.to(conversationId).emit('partner_online', { userId });
 
     if (ack) ack(true);
+  });
+
+  socket.on('conversation_visibility', (data) => {
+    const meta = socketMeta.get(socket.id);
+    if (meta && meta.conversationId === data?.conversationId && typeof data.visible === 'boolean') {
+      meta.visible = data.visible;
+    }
   });
 
   // Handle typing indicator

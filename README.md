@@ -259,6 +259,15 @@ After Phase 3, run `npm run db:migrate:phase4` before deploying the new server a
 - A direct match is an active listing from another account with the opposite type, same category and at least one meaningful shared title word. Title matching uses English stemming, not semantic or multilingual similarity. Open one of your active listings to see just its matches.
 - Change interests from For You or Settings > Feed interests. Empty preferences are allowed. Settings > Notifications controls in-app match alerts, off by default. Creating a listing can generate one alert per recipient even if saved searches and neighborhood alerts also match.
 
+## Phase 5 rollout
+
+After Phase 4, run `npm run db:migrate:phase5` before deploying the server, then deploy the rebuilt client. Fresh installs use `db/schema.sql`. The migration adds a nullable message retry ID and indexes for messaging, unread notifications and active trades. Schedule a low-write window for large tables. If the three-second lock timeout expires, rerun the migration once contention clears.
+
+- Retry the same send with its original `client_message_id` UUID and unchanged text and attachment ID. The server returns the existing message without another notification or broadcast. Changing the payload under that ID returns 409. Retry state is in memory, not a persistent offline queue.
+- Message history returns a `cursor` with `before` and `beforeId`. Pass both back unchanged. The legacy `nextCursor` string is still available. The inbox can omit repeated totals with `includeCounts=false`.
+- The chat requests `markRead=false`, then acknowledges reads when visible at the latest messages. On reconnect it automatically recovers up to five pages; earlier history can still be loaded manually.
+- Run `npm test` and, on a local test database, `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js`. Before releasing, check two signed-in devices: open the keyboard, rotate, send an attachment, background one device and reconnect after missed messages. Verify the unread badge clears on return to the latest message.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.
@@ -380,7 +389,7 @@ The server emits/receives these events on authenticated socket connections:
 | `typing` | Client → Server | Typing indicator |
 | `typing_update` | Server → Client | Broadcast typing state |
 
-Presence tracking (`presenceMap`) prevents push notifications from firing when the recipient is already viewing the conversation.
+Presence tracking distinguishes connected devices from visible chats. A visible conversation on any connected device suppresses push for that conversation.
 
 ---
 
@@ -392,7 +401,7 @@ Push notifications use the [Web Push API](https://developer.mozilla.org/en-US/do
 1. Frontend registers `/sw.js` as a service worker
 2. User enables push in Settings → browser permission prompt
 3. Frontend subscribes via `PushManager.subscribe()` and POSTs the subscription to `/api/push/subscribe`
-4. When a message is sent, the server checks `presenceMap` — if the recipient is offline or away from the conversation, `pushService.sendPushToUser()` delivers a notification
+4. When a message is sent, the server checks for a visible conversation socket. If none is visible, `pushService.sendPushToUser()` delivers a notification
 5. Expired subscriptions (HTTP 410/404 from the push service) are automatically cleaned up from the DB
 
 To generate VAPID keys for a new deployment:

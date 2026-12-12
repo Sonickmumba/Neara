@@ -145,6 +145,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 // ── Loading state ─────────────────────────────────────────────────────────────
@@ -560,7 +561,7 @@ describe('ChatConversationScreen — load older messages', () => {
             ],
             // Only the first call advertises more pages
             hasMore: messageCallCount === 1,
-            nextCursor: messageCallCount === 1 ? 'cursor-1' : null,
+            cursor: messageCallCount === 1 ? { before: '2025-01-01 10:00:00.123456', beforeId: 'msg-1' } : null,
           },
         });
       }
@@ -586,6 +587,9 @@ describe('ChatConversationScreen — load older messages', () => {
     await waitFor(() => {
       // Initial load = 1 message-page call, load-older = 2nd call
       expect(messageCallCount).toBeGreaterThanOrEqual(2);
+      expect(apiClient.get).toHaveBeenLastCalledWith('/api/conversations/conv-1/messages', {
+        params: { before: '2025-01-01 10:00:00.123456', beforeId: 'msg-1', limit: 40, markRead: false },
+      });
     });
   });
 });
@@ -786,5 +790,112 @@ describe('ChatConversationScreen — partner online presence', () => {
       conversationId: 'conv-1',
       userId: CURRENT_USER.id,
     });
+  });
+});
+
+describe('mobile chat and recovery', () => {
+  it('reuses the send ID on retry without overwriting the next draft', async () => {
+    let fail;
+    apiClient.post.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ data: { data: makeApiMessage({ sender_id: CURRENT_USER.id }) } });
+    renderScreen();
+    const input = await screen.findByPlaceholderText(/type a message/i);
+    fireEvent.change(input, { target: { value: 'Hello!' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(input, { target: { value: 'New draft' } });
+    await act(async () => fail(new Error('Disconnected')));
+    fireEvent.click(await screen.findByText('Retry'));
+    await screen.findByLabelText('Sent');
+    expect(input).toHaveValue('New draft');
+    expect(apiClient.post.mock.calls[0][1].client_message_id).toBeTruthy();
+    expect(apiClient.post.mock.calls[1]).toEqual(apiClient.post.mock.calls[0]);
+    expect(screen.getAllByText('Hello!')).toHaveLength(1);
+  });
+
+  it('recognizes a late confirmation after a lost response', async () => {
+    apiClient.post.mockRejectedValueOnce(new Error('Disconnected'));
+    renderScreen();
+    const input = await screen.findByPlaceholderText(/type a message/i);
+    fireEvent.change(input, { target: { value: 'Hello!' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByText('Retry');
+    mockSocket._trigger('new_message', makeApiMessage({
+      sender_id: CURRENT_USER.id, client_message_id: apiClient.post.mock.calls[0][1].client_message_id,
+    }));
+    expect(screen.queryByText('Retry')).toBeNull();
+    expect(input).toHaveValue('');
+    expect(screen.getAllByText('Hello!')).toHaveLength(1);
+  });
+
+  it.each(['jump', 'scroll'])('defers reads until returning to latest by %s', async method => {
+    const { container } = renderScreen();
+    await screen.findByText('Bob');
+    const list = container.querySelector('.overflow-y-auto');
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+    list.scrollTop = 150;
+    fireEvent.scroll(list);
+    apiClient.patch.mockClear();
+    mockSocket._trigger('new_message', makeApiMessage());
+    expect(list.scrollTop).toEqual(150);
+    expect(apiClient.patch).not.toHaveBeenCalled();
+    expect(screen.getByText('1 new')).toBeInTheDocument();
+    if (method === 'jump') fireEvent.click(screen.getByTitle('Jump to latest'));
+    else {
+      list.scrollTop = 600;
+      fireEvent.scroll(list);
+    }
+    expect(apiClient.patch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTitle('Jump to latest')).toBeNull();
+  });
+
+  it('defers reads in a hidden tab until it returns to the foreground', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    mockSocket.connected = true;
+    renderScreen();
+    await screen.findByText('Bob');
+    mockSocket._trigger('new_message', makeApiMessage());
+    expect(apiClient.patch).not.toHaveBeenCalled();
+    fireEvent(document, new Event('visibilitychange'));
+    expect(mockSocket.emit).toHaveBeenCalledWith('conversation_visibility', { conversationId: 'conv-1', visible: false });
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(mockSocket.emit).toHaveBeenCalledWith('conversation_visibility', { conversationId: 'conv-1', visible: true });
+    expect(apiClient.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills a gap after rejoining and accepts only matching read receipts', async () => {
+    const sent = makeApiMessage({ sender_id: CURRENT_USER.id });
+    setupDefaultMocks([sent]);
+    renderScreen();
+    await screen.findByLabelText('Sent');
+    mockSocket._trigger('disconnect');
+    setupDefaultMocks([sent, makeApiMessage({ id: 'second', content: 'Missed' })]);
+    mockSocket._trigger('connect');
+    const join = mockSocket.emit.mock.calls.find(([event]) => event === 'join-conversation');
+    await act(async () => join[2](true));
+    expect(screen.getAllByText('Hello!')).toHaveLength(1);
+    expect(screen.getByText('Missed')).toBeInTheDocument();
+    const receipt = { readerId: PARTNER.id, ids: [sent.id] };
+    mockSocket._trigger('messages_read', { ...receipt, conversationId: 'another' });
+    expect(screen.getByLabelText('Sent')).toBeInTheDocument();
+    mockSocket._trigger('messages_read', { ...receipt, conversationId: 'conv-1' });
+    expect(screen.getByLabelText('Read')).toBeInTheDocument();
+  });
+
+  it('adapts to the keyboard and leaves mobile Enter for multiline text', async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 720, offsetTop: 0 });
+    vi.stubGlobal('visualViewport', viewport);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    const { container } = renderScreen();
+    const input = await screen.findByPlaceholderText(/type a message/i);
+    const chat = container.firstChild;
+    expect(chat).toHaveStyle({ height: '720px' });
+    Object.assign(viewport, { height: 365, offsetTop: 20 });
+    fireEvent(viewport, new Event('resize'));
+    expect(chat).toHaveStyle({ height: '365px', top: '20px' });
+    expect(chat).toHaveAttribute('data-compact');
+    fireEvent.change(input, { target: { value: 'Hello!' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 });

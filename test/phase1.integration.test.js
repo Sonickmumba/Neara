@@ -6,7 +6,7 @@ const { Pool } = require('pg');
 const express = require('express');
 
 // Opt in to a local database with PostGIS. No live provider calls or real user data.
-test('Phase 1 through 4 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
+test('Phase 1 through 5 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
   require('dotenv').config({ quiet: true });
   const host = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).hostname : process.env.DB_HOST || 'localhost';
@@ -33,11 +33,13 @@ test('Phase 1 through 4 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
   await pool.query(readFileSync('db/migration_phase3.sql', 'utf8'));
 
   await pool.query(readFileSync('db/migration_phase4.sql', 'utf8'));
+  await pool.query(readFileSync('db/migration_phase5.sql', 'utf8'));
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
   };
   stub('../config/database', pool);
-  stub('../utils/pushService', { sendPushToUser: async () => {} });
+  const pushes = [];
+  stub('../utils/pushService', { sendPushToUser: async userId => pushes.push(userId) });
   let sms, emailCode;
   stub('../utils/smsService', { sendVerificationSms: async (_, code) => {
     sms = code;
@@ -453,19 +455,86 @@ test('Phase 1 through 4 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
     assert.equal((await request(other, url + '?listingId=' + offer)).status, 404);
   });
 
+  await t.test('message retries broadcast once and visible reads clear both unread records', async () => {
+    const events = [];
+    pushes.length = 0;
+    const io = {
+      isConversationVisible: () => false,
+      to: room => ({ emit: (type, data) => events.push({ room, type, data }) }),
+    };
+    app.set('io', io);
+    const prefix = 'conversations/' + second;
+    const path = prefix + '/messages';
+    const body = { content: 'One delivery', client_message_id: randomUUID() };
+    assert.equal((await request(buyer, path, body)).status, 403);
+    const sent = await Promise.all([1,2].map(() => request(owner, path, body)));
+    assert.deepEqual(sent.map(r => r.status).sort(), [200,201]);
+    assert.equal(sent[0].data.id, sent[1].data.id);
+    assert.equal(events.filter(e => e.type === 'new_message').length, 1);
+    assert.equal((await request(owner,path,{ ...body, content:'Changed' })).status, 409);
+    const unread = async () => (await pool.query(
+      "SELECT 1 FROM notifications WHERE reference_id=$1 AND user_id=$2 AND type='message' AND NOT is_read",
+      [second,other])).rowCount;
+    assert.equal(await unread(), 1);
+    const page = await request(other, path + '?markRead=false');
+    assert.equal(page.data.at(-1).is_read, false);
+    assert.equal(await unread(), 1);
+    const result = await request(other, prefix + '/read', {}, 'PATCH');
+    assert.equal(result.data.messagesRead, 1);
+    assert.equal(await unread(), 0);
+    assert.deepEqual(events.at(-1), { room: second, type: 'messages_read',
+      data: { conversationId:second, readerId:other, ids:[sent[0].data.id] } });
+    await request(other, prefix + '/read', {}, 'PATCH');
+    assert.equal(events.length, 2);
+    assert.deepEqual(pushes, [other]);
+    io.isConversationVisible = (room, userId) => room === second && userId === owner;
+    assert.equal((await request(other, path, { content: 'Visible reply' })).status, 201);
+    assert.deepEqual(pushes, [other]);
+    app.set('io', null);
+  });
+
+  await t.test('history and inbox keep tied timestamps at full precision', async () => {
+    await pool.query(`INSERT INTO messages(id,conversation_id,sender_id,content,created_at)
+      SELECT gen_random_uuid()::text,$1,$2,'History ' || i,'2099-01-01 12:34:56.654321'
+      FROM generate_series(1,83) i`, [second,owner]);
+    const path = 'conversations/' + second + '/messages?limit=40&markRead=false';
+    const ids = new Set();
+    let page = await request(other, path);
+    assert.equal(page.cursor.before, '2099-01-01 12:34:56.654321');
+    assert.equal(typeof page.nextCursor, 'string');
+    for (let i = 0; i < 3; i++) {
+      for (const msg of page.data) {
+        assert.ok(!ids.has(msg.id));
+        ids.add(msg.id);
+      }
+      if (!page.hasMore) break;
+      page = await request(other, path + '&' + new URLSearchParams(page.cursor));
+    }
+    assert.equal(ids.size, 85);
+    assert.equal(page.hasMore, false);
+    assert.equal((await request(other, path + '&beforeId=invalid')).status, 400);
+    await pool.query("UPDATE conversations SET last_message_at='2099-01-02 00:00:00.123456' WHERE id IN ($1,$2)", [chat,second]);
+    const first = await request(owner,'conversations?limit=1');
+    assert.equal(first.nextCursor.before, '2099-01-02 00:00:00.123456');
+    const more = await request(owner,'conversations?limit=1&includeCounts=false&' + new URLSearchParams(first.nextCursor));
+    assert.equal(more.counts, null);
+    assert.deepEqual(new Set([first.data[0].id, more.data[0].id]), new Set([chat,second]));
+  });
+
   await t.test('private upload is bound to the sender, conversation and a single message', async () => {
     const prefix = 'conversations/' + chat;
     const form = new FormData();
     form.append('file', new Blob(['test'], { type: 'image/png' }), 'test.png');
     assert.equal((await request(other, prefix + '/attachments', form)).status, 403);
     const { data } = await request(owner, prefix + '/attachments', form);
-    const payload = { attachment_id: data.attachment_id };
+    const payload = { attachment_id: data.attachment_id, client_message_id: randomUUID() };
     assert.equal(data.attachment_url, undefined);
     assert.equal((await request(buyer, prefix + '/messages', payload)).status, 400);
     assert.equal((await request(owner, 'conversations/' + second + '/messages', payload)).status, 400);
     const sent = await request(owner, prefix + '/messages', payload);
     assert.equal(sent.status, 201);
-    assert.equal((await request(owner, prefix + '/messages', payload)).status, 400);
+    assert.equal((await request(owner, prefix + '/messages', payload)).data.id, sent.data.id);
+    assert.equal((await request(owner, prefix + '/messages', { ...payload, client_message_id:randomUUID() })).status, 400);
     const route = prefix + '/attachments/' + sent.data.id;
     assert.equal(sent.data.attachment_url, '/api/' + route);
     assert.equal((await request(other, route)).status, 404);

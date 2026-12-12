@@ -19,7 +19,7 @@ export function HomeFeedLayout() {
   // a notifications drawer based on route or screen size)
 
   return (
-    <div className="min-h-screen pb-16">
+    <div className={location.pathname.includes('/chat-conversation/') ? '' : 'min-h-screen pb-16'}>
       <Outlet />
       {shouldShowBottomNav && (
         <BottomNav navigate={navigate} pathname={location.pathname} />
