@@ -29,6 +29,7 @@ const homeFeedSlice = createSlice({
     },
     favoriteChanged(state, { payload }) {
       const item = state.entities[payload.listingId];
+      if (state.sponsored?.id === payload.listingId) state.sponsored.is_favorited = payload.isFavorited;
       if (item) item.is_favorited = payload.isFavorited;
     },
     addListing(state, action) {
@@ -53,7 +54,10 @@ const homeFeedSlice = createSlice({
         if (state.requestId !== action.meta.requestId) return;
         state.status = 'succeeded';
         if (action.meta.arg?.cursor) homeFeedAdapter.upsertMany(state, action.payload.data);
-        else homeFeedAdapter.setAll(state, action.payload.data);
+        else {
+          homeFeedAdapter.setAll(state, action.payload.data);
+          state.sponsored = action.payload.sponsored ?? null;
+        }
         state.nextCursor = action.payload.nextCursor ?? null;
       })
       .addCase(fetchHomeFeed.rejected, (state, action) => {

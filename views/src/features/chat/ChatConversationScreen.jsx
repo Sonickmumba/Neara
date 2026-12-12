@@ -1,9 +1,12 @@
 import { SafetyActions } from '../../components/SafetyActions';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useChatViewport } from './useChatViewport';
+import { Fragment, lazy, Suspense, useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   ArrowLeft,
+  ArrowDown,
+  Handshake,
   Send,
   Paperclip,
   Smile,
@@ -41,6 +44,7 @@ function dedupeById(messages) {
 function toUiMessage(message, currentUserId) {
   return {
     id: message.id,
+    clientId: message.client_message_id,
     sender: message.sender_id === currentUserId ? 'me' : 'them',
     text: message.content,
     time: formatMessageTime(message.created_at),
@@ -58,7 +62,38 @@ function toUiMessage(message, currentUserId) {
   };
 }
 
+function sendId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // randomUUID requires HTTPS. LAN testing on a phone can still use getRandomValues.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (byte, i) =>
+    ([4, 6, 8, 10].includes(i) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('');
+}
+
+function mergeConfirmed(previous, rows, userId) {
+  const confirmed = rows.map(row => toUiMessage(row, userId));
+  const ids = new Set(confirmed.filter(m => m.sender === 'me' && m.clientId).map(m => m.clientId));
+  return dedupeById([...previous.filter(m => !m.isOptimistic || !ids.has(m.clientId)), ...confirmed]);
+}
+
+function dayLabel(date) {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 export function ChatConversationScreen() {
+  const { conversationId } = useParams();
+  const userId = useSelector(state => state.auth.user?.id);
+  return <Conversation key={userId + ':' + conversationId} />;
+}
+
+function Conversation() {
   const navigate = useNavigate();
   const location = useLocation();
   const { conversationId } = useParams();
@@ -68,6 +103,13 @@ export function ChatConversationScreen() {
   const [typingUsers, setTypingUsers] = useState(new Map()); // Track multiple typing users
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
+  const [connection, setConnection] = useState('');
+  const [failedSend, setFailedSend] = useState(null);
+  const pendingSend = useRef(null);
+  const latestSaved = useRef(null);
+  const retrySync = useRef(null);
+  const syncing = useRef(false);
+  const previewRef = useRef(null);
   // Set of userIds currently online in this conversation (populated by socket presence events)
   const [onlineUserIds, setOnlineUserIds] = useState(new Set());
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -76,9 +118,15 @@ export function ChatConversationScreen() {
   const [conversationMeta, setConversationMeta] = useState(null);
   const [unavailableRoom, setUnavailableRoom] = useState(null);
   const readOnly = conversationMeta?.contactBlocked || unavailableRoom === conversationId;
-  const messagesEndRef = useRef(null);
+  const followLatest = useRef(true);
+  const [away, setAway] = useState(false);
+  const [newCount, setNewCount] = useState(0);
+  const [retryLoad, setRetryLoad] = useState(0);
+  const olderCursor = useRef(null);
+  const [historyError, setHistoryError] = useState(false);
   const messagesListRef = useRef(null);
   const restoreScrollRef = useRef(null);
+  const viewportRef = useChatViewport(messagesListRef, followLatest, !isLoading && !error);
   const socketRef = useRef(null); // Socket reference for emit operations
   const typingTimeoutsRef = useRef(new Map()); // Track timeouts for each user
   const typingDebounceRef = useRef(null); // Debounce typing emit
@@ -93,6 +141,8 @@ export function ChatConversationScreen() {
   // { id, type, name, previewUrl }
   const [attachmentUploading, setAttachmentUploading] = useState(false);
   const attachmentInputRef = useRef(null);
+  const uploadRef = useRef(null);
+  const [uploadPercent, setUploadPercent] = useState(null);
 
   const partnerName =
     conversationMeta?.partner?.name || location.state?.partnerName || 'User';
@@ -140,13 +190,30 @@ export function ChatConversationScreen() {
     [messages]
   );
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [normalizedMessages.length]);
+  useLayoutEffect(() => {
+    const list = messagesListRef.current;
+    if (!list) return;
+    const anchor = restoreScrollRef.current;
+    if (anchor) {
+      list.scrollTop = anchor.previousTop + list.scrollHeight - anchor.previousHeight;
+      restoreScrollRef.current = null;
+    } else if (followLatest.current) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }, [normalizedMessages.length, typingUsers, isLoading]);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 104) + 'px';
+  }, [messageText, isLoading]);
 
   // Cleanup typing debounce on unmount
   useEffect(() => {
     return () => {
+      uploadRef.current?.abort();
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current);
       if (typingDebounceRef.current) {
         clearTimeout(typingDebounceRef.current);
       }
@@ -162,6 +229,7 @@ export function ChatConversationScreen() {
       const end = textarea?.selectionEnd ?? messageText.length;
       const next =
         messageText.slice(0, start) + emoji + messageText.slice(end);
+      setFailedSend(prev => prev?.restored ? null : prev);
       setMessageText(next);
       setShowEmojiPicker(false);
       requestAnimationFrame(() => {
@@ -194,7 +262,7 @@ export function ChatConversationScreen() {
   const handleAttachmentChange = useCallback(
     async (e) => {
       const file = e.target.files?.[0];
-      if (!file) return;
+      if (!file || uploadRef.current) return;
 
       // Reset input so the same file can be re-selected after removal
       e.target.value = '';
@@ -231,7 +299,9 @@ export function ChatConversationScreen() {
         return;
       }
 
-      const previewUrl = isImage ? URL.createObjectURL(file) : null;
+      const upload = new AbortController();
+      uploadRef.current = upload;
+      setUploadPercent(null);
 
       try {
         setAttachmentUploading(true);
@@ -240,12 +310,21 @@ export function ChatConversationScreen() {
 
         const response = await apiClient.post(
           `/api/conversations/${conversationId}/attachments`,
-          formData
+          formData,
+          {
+            signal: upload.signal,
+            onUploadProgress: ({ loaded, total }) => {
+              if (total && !upload.signal.aborted) setUploadPercent(Math.round(100 * loaded / total));
+            },
+          }
         );
+        if (upload.signal.aborted) return;
 
         const { attachment_id, attachment_type, attachment_name } =
           response.data.data;
         if (!attachment_id) throw new Error('Missing attachment ID');
+        const previewUrl = isImage ? URL.createObjectURL(file) : null;
+        previewRef.current = previewUrl;
         setPendingAttachment({
           id: attachment_id,
           type: attachment_type,
@@ -253,45 +332,37 @@ export function ChatConversationScreen() {
           previewUrl,
         });
       } catch (err) {
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        if (upload.signal.aborted) return;
         toast.error(
           err.response?.data?.message || 'Failed to upload attachment.'
         );
       } finally {
-        setAttachmentUploading(false);
+        if (uploadRef.current === upload) {
+          uploadRef.current = null;
+          setAttachmentUploading(false);
+        }
       }
     },
     [conversationId, pendingAttachment]
   );
 
-  useEffect(() => {
-    if (!restoreScrollRef.current || !messagesListRef.current) return;
-
-    const { previousHeight, previousTop } = restoreScrollRef.current;
-    const container = messagesListRef.current;
-
-    requestAnimationFrame(() => {
-      const delta = container.scrollHeight - previousHeight;
-      container.scrollTop = previousTop + delta;
-      restoreScrollRef.current = null;
-    });
-  }, [normalizedMessages.length]);
-
   const fetchMessagesPage = useCallback(
-    async ({ before = null } = {}) => {
+    async (cursor = {}) => {
       const response = await apiClient.get(
         `/api/conversations/${conversationId}/messages`,
         {
           params: {
             limit: PAGE_SIZE,
-            ...(before ? { before } : {}),
+            markRead: false,
+            ...cursor,
           },
         }
       );
 
       const rows = Array.isArray(response.data?.data) ? response.data.data : [];
       const hasMore = !!response.data?.hasMore;
-      const nextCursor = response.data?.nextCursor || null;
+      const nextCursor = response.data?.cursor || (rows.length
+        ? { before: response.data?.nextCursor || rows[0].created_at } : null);
 
       return {
         rows,
@@ -303,7 +374,7 @@ export function ChatConversationScreen() {
   );
 
   const markConversationRead = useCallback(async () => {
-    if (!conversationId) return;
+    if (!conversationId || syncing.current || document.hidden || !followLatest.current) return;
 
     try {
       await apiClient.patch(`/api/conversations/${conversationId}/read`);
@@ -337,9 +408,11 @@ export function ChatConversationScreen() {
 
         const rows = dedupeById(firstPage.rows);
 
+        olderCursor.current = firstPage.nextCursor;
         setHasMoreMessages(firstPage.hasMore);
 
-        setMessages(rows.map((m) => toUiMessage(m, currentUser?.id)));
+        latestSaved.current ??= rows.at(-1)?.id;
+        setMessages(prev => mergeConfirmed(prev, rows, currentUser?.id));
         void markConversationRead();
       } catch (err) {
         if (!mounted) return;
@@ -355,7 +428,7 @@ export function ChatConversationScreen() {
     return () => {
       mounted = false;
     };
-  }, [conversationId, currentUser?.id, fetchMessagesPage, markConversationRead]);
+  }, [conversationId, currentUser?.id, fetchMessagesPage, markConversationRead, retryLoad]);
 
   const loadOlderMessages = async () => {
     if (
@@ -367,27 +440,18 @@ export function ChatConversationScreen() {
       return;
     }
 
-    const oldest = messages.reduce((oldestItem, msg) => {
-      if (!oldestItem) return msg;
-      return new Date(msg.createdAt) < new Date(oldestItem.createdAt)
-        ? msg
-        : oldestItem;
-    }, null);
-
-    if (!oldest?.createdAt) return;
-
-    const container = messagesListRef.current;
-    if (container) {
-      restoreScrollRef.current = {
-        previousHeight: container.scrollHeight,
-        previousTop: container.scrollTop,
-      };
-    }
-
+    if (!olderCursor.current) return;
     try {
       setIsLoadingOlder(true);
-      const page = await fetchMessagesPage({ before: oldest.createdAt });
-
+      setHistoryError(false);
+      const page = await fetchMessagesPage(olderCursor.current);
+      olderCursor.current = page.nextCursor;
+      const container = messagesListRef.current;
+      if (container && page.rows.length) {
+        restoreScrollRef.current = {
+          previousHeight: container.scrollHeight, previousTop: container.scrollTop,
+        };
+      }
       const olderUi = dedupeById(page.rows).map((m) =>
         toUiMessage(m, currentUser?.id)
       );
@@ -398,6 +462,7 @@ export function ChatConversationScreen() {
       });
       setHasMoreMessages(page.hasMore);
     } catch (err) {
+      setHistoryError(true);
       console.error('Failed loading older messages:', err);
     } finally {
       setIsLoadingOlder(false);
@@ -406,9 +471,16 @@ export function ChatConversationScreen() {
 
   const handleMessagesScroll = () => {
     const container = messagesListRef.current;
-    if (!container || isLoadingOlder || !hasMoreMessages) return;
-
-    if (container.scrollTop <= 60) {
+    if (!container) return;
+    const atBottom = container.scrollHeight - container.clientHeight - container.scrollTop < 72;
+    const wasAway = !followLatest.current;
+    followLatest.current = atBottom;
+    if (atBottom && wasAway) {
+      setNewCount(0);
+      void markConversationRead();
+    }
+    setAway(!atBottom);
+    if (!isLoadingOlder && hasMoreMessages && !historyError && container.scrollTop <= 60) {
       loadOlderMessages();
     }
   };
@@ -421,25 +493,98 @@ export function ChatConversationScreen() {
       transports: ['polling', 'websocket'],
       tryAllTransports: true,
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 500,
       timeout: 10000,
     });
 
     socketRef.current = socket;
 
-    socket.on('connect', () => {
-      // Send userId so the server can track our presence
-      socket.emit('join-conversation', { conversationId, userId: currentUser?.id });
-    });
-
-    socket.on('disconnect', () => {
+    let interrupted = false;
+    let generation = 0;
+    let anchor;
+    const catchUp = async () => {
+      const version = ++generation;
+      syncing.current = true;
+      setConnection('Syncing messages...');
+      let cursor;
+      let missing = [];
+      let pages = 0;
+      try {
+        do {
+          const page = await fetchMessagesPage(cursor);
+          if (version !== generation) return;
+          const known = page.rows.findIndex(row => row.id === anchor);
+          pages++;
+          // Bound recovery after a long outage. Older history remains available by paging.
+          if (known < 0 && (!anchor || pages === 5 || !page.hasMore)) {
+            olderCursor.current = page.nextCursor;
+            setHasMoreMessages(page.hasMore);
+            if (page.hasMore && anchor) {
+              setMessages(prev => {
+                const index = prev.findIndex(m => m.id === anchor);
+                return prev.filter((m, i) => m.isOptimistic || i > index);
+              });
+            }
+          }
+          missing = [...page.rows, ...missing];
+          cursor = anchor && known < 0 && page.hasMore && pages < 5 ? page.nextCursor : null;
+        } while (cursor);
+        if (missing.length) {
+          if (latestSaved.current === anchor) latestSaved.current = missing.at(-1).id;
+          setMessages(prev => mergeConfirmed(prev, missing, currentUser?.id));
+        }
+        interrupted = false;
+        syncing.current = false;
+        setConnection('');
+        void markConversationRead();
+      } catch {
+        if (version === generation) setConnection('Sync failed');
+      }
+    };
+    retrySync.current = catchUp;
+    const onDisconnect = () => {
+      syncing.current = true;
+      if (!interrupted) anchor = latestSaved.current;
+      interrupted = true;
+      generation++;
+      setConnection('Reconnecting...');
       setTypingUsers(new Map());
-      setOnlineUserIds(new Set()); // clear presence on disconnect
+      setOnlineUserIds(new Set());
+    };
+    socket.on('disconnect', onDisconnect);
+    socket.on('connect_error', onDisconnect);
+    const updateVisibility = () => {
+      socket.emit('conversation_visibility', { conversationId, visible: !document.hidden });
+    };
+    socket.on('connect', () => {
+      const visible = !document.hidden;
+      socket.emit('join-conversation', { conversationId, userId: currentUser?.id, visible }, joined => {
+        if (!joined || socketRef.current !== socket) return;
+        if (visible !== !document.hidden) updateVisibility();
+        // The first history request can finish before the room is joined.
+        if (!interrupted) anchor = latestSaved.current;
+        void catchUp();
+      });
+    });
+    const onVisibility = () => {
+      if (socket.connected) updateVisibility();
+      if (document.hidden) return;
+      if (!socket.connected) socket.connect?.();
+      else if (!interrupted) void markConversationRead();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    socket.on('messages_read', ({ conversationId: room, readerId, ids }) => {
+      if (room !== conversationId || readerId === currentUser?.id || !Array.isArray(ids)) return;
+      const read = new Set(ids);
+      setMessages(prev => prev.map(m => read.has(m.id) ? { ...m, read: true } : m));
     });
 
     const disableContact = data => {
       if (data.conversationId !== conversationId) return;
+      generation++;
+      syncing.current = false;
+      setConnection('');
       setUnavailableRoom(conversationId);
       setOnlineUserIds(new Set());
       setTypingUsers(new Map());
@@ -455,6 +600,12 @@ export function ChatConversationScreen() {
         return;
       }
 
+      latestSaved.current = incomingMessage.id;
+      if (incomingMessage.sender_id === currentUser?.id && incomingMessage.client_message_id) {
+        if (pendingSend.current?.id === incomingMessage.client_message_id) {
+          pendingSend.current.confirmed = true;
+        }
+      }
       setMessages((prev) => {
         if (prev.some((m) => m.id === incomingMessage.id)) {
           return prev;
@@ -464,7 +615,7 @@ export function ChatConversationScreen() {
           (m) =>
             String(m.id).startsWith('temp-') &&
             m.senderId === incomingMessage.sender_id &&
-            m.text === incomingMessage.content
+            (incomingMessage.client_message_id ? m.clientId === incomingMessage.client_message_id : m.text === incomingMessage.content)
         );
 
         const normalizedIncoming = toUiMessage(
@@ -482,6 +633,7 @@ export function ChatConversationScreen() {
       });
 
       if (String(incomingMessage.sender_id) !== String(currentUser?.id)) {
+        if (!followLatest.current) setNewCount(n => n + 1);
         void markConversationRead();
       }
     });
@@ -563,6 +715,14 @@ export function ChatConversationScreen() {
       typingTimeouts.forEach((timeout) => clearTimeout(timeout));
       typingTimeouts.clear();
 
+      generation++;
+      retrySync.current = null;
+      syncing.current = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      socket.off('messages_read');
+      socket.off('connect_error');
+      socket.off('disconnect');
+      socket.off('connect');
       socket.off('new_message');
       socket.off('user_typing');
       socket.off('user_stopped_typing');
@@ -574,12 +734,31 @@ export function ChatConversationScreen() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [conversationId, currentUser?.id, markConversationRead]);
+  }, [conversationId, currentUser?.id, markConversationRead, fetchMessagesPage, retryLoad]);
 
-  const handleSend = async () => {
-    const trimmed = messageText.trim();
-    if (!trimmed && !pendingAttachment) return;
-    if (!conversationId || isSending) return;
+  // A late socket echo or reconnect may confirm a send whose HTTP response was lost.
+  useEffect(() => {
+    if (!failedSend || !messages.some(m => m.sender === 'me' && !m.isOptimistic && m.clientId === failedSend.id)) return;
+    if (failedSend.restored) {
+      setMessageText('');
+      setPendingAttachment(null);
+    }
+    if (failedSend.attachment?.previewUrl) {
+      URL.revokeObjectURL(failedSend.attachment.previewUrl);
+      previewRef.current = null;
+    }
+    setFailedSend(null);
+  }, [failedSend, messages]);
+
+  const handleSend = async (retry = null) => {
+    const trimmed = retry ? retry.text : messageText.trim();
+    const attachmentToSend = retry ? retry.attachment : pendingAttachment;
+    if (!trimmed && !attachmentToSend) return;
+    if (!retry && failedSend) return;
+    if (!conversationId || isSending || pendingSend.current || readOnly || attachmentUploading) return;
+    const id = retry?.id ?? sendId();
+    const attempt = { id, text: trimmed, attachment: attachmentToSend };
+    pendingSend.current = attempt;
 
     // Emit stopped typing when sending
     if (socketRef.current && socketRef.current.connected) {
@@ -596,9 +775,10 @@ export function ChatConversationScreen() {
       typingDebounceRef.current = null;
     }
 
-    const optimisticId = `temp-${Date.now()}`;
+    const optimisticId = 'temp-' + id;
     const optimistic = {
       id: optimisticId,
+      clientId: id,
       sender: 'me',
       text: trimmed || null,
       time: formatMessageTime(new Date().toISOString()),
@@ -608,20 +788,26 @@ export function ChatConversationScreen() {
       senderName: currentUser?.name || 'You',
       conversationId,
       isOptimistic: true,
-      attachmentUrl: pendingAttachment?.previewUrl || null,
-      attachmentType: pendingAttachment?.type || null,
-      attachmentName: pendingAttachment?.name || null,
+      attachmentUrl: attachmentToSend?.previewUrl || null,
+      attachmentType: attachmentToSend?.type || null,
+      attachmentName: attachmentToSend?.name || null,
     };
 
-    const attachmentToSend = pendingAttachment;
-
     setIsSending(true);
-    setMessageText('');
-    setPendingAttachment(null);
-    setMessages((prev) => [...prev, optimistic]);
+    if (!retry || retry.restored) {
+      setMessageText('');
+      setPendingAttachment(null);
+    }
+    setFailedSend(null);
+    const wasAway = !followLatest.current;
+    followLatest.current = true;
+    if (wasAway) void markConversationRead();
+    setAway(false);
+    setNewCount(0);
+    setMessages(prev => [...prev, optimistic]);
 
     try {
-      const payload = {};
+      const payload = { client_message_id: id };
       if (trimmed) payload.content = trimmed;
       if (attachmentToSend) {
         payload.attachment_id = attachmentToSend.id;
@@ -632,29 +818,29 @@ export function ChatConversationScreen() {
         payload
       );
 
-      // Revoke blob URL now that the message is saved
-      if (attachmentToSend?.previewUrl) {
-        URL.revokeObjectURL(attachmentToSend.previewUrl);
-      }
-
       const saved = response.data?.data;
-      if (!saved) return;
-
+      if (!saved?.id) throw new Error('No message confirmation');
+      if (!attempt.confirmed) latestSaved.current = saved.id;
+      attempt.confirmed = true;
       const savedUi = toUiMessage(saved, currentUser?.id);
-      setMessages((prev) => {
-        const replaced = prev.map((m) => (m.id === optimisticId ? savedUi : m));
-        const deduped = dedupeById(
-          replaced.map((m) => ({ id: m.id, raw: m })).map((x) => x.raw)
-        );
-        return deduped;
-      });
+      setMessages(prev => dedupeById(prev.map(m => m.id === optimisticId ? savedUi : m)));
     } catch (err) {
-      console.error('Failed to send message:', err);
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
-      if (trimmed) setMessageText(trimmed);
-      if (attachmentToSend) setPendingAttachment(attachmentToSend);
-      toast.error(err.response?.data?.message || 'Failed to send message');
+      if (!attempt.confirmed) {
+        setMessages(prev => prev.filter(m => m.id !== optimisticId));
+        const restored = !textareaRef.current?.value;
+        if (restored) {
+          setMessageText(trimmed);
+          setPendingAttachment(attachmentToSend);
+        }
+        setFailedSend({ ...attempt, restored });
+        toast.error(err.response?.data?.message || 'Failed to send message');
+      }
     } finally {
+      if (attempt.confirmed && attachmentToSend?.previewUrl) {
+        URL.revokeObjectURL(attachmentToSend.previewUrl);
+        previewRef.current = null;
+      }
+      pendingSend.current = null;
       setIsSending(false);
     }
   };
@@ -679,16 +865,17 @@ export function ChatConversationScreen() {
         </button>
         <div className="bg-white border border-gray-200 rounded-xl p-4 text-gray-700">
           {error}
+          <button className="block mt-3 text-blue-700" onClick={() => setRetryLoad(n => n + 1)}>Retry</button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col">
+    <div ref={viewportRef} className="group fixed inset-x-0 top-0 h-dvh bg-gray-50 flex flex-col overflow-hidden">
       {/* Header */}
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
-        <div className="px-4 py-3">
+        <div className="px-3 py-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3 flex-1 min-w-0">
               <button
@@ -749,8 +936,8 @@ export function ChatConversationScreen() {
           </div>
 
           {/* Listing Reference with Active Trade Badge */}
-          <div className="mt-2 flex items-center gap-2">
-            <span className="text-xs text-gray-500">Re: {contact.listing}</span>
+          <div className="mt-1 flex items-center gap-2 group-data-[compact]:hidden">
+            <span className="text-xs text-gray-500 truncate">Re: {contact.listing}</span>
             {contact.hasActiveTrade && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-100 text-green-700 text-xs rounded-full">
                 <div className="w-1.5 h-1.5 bg-green-600 rounded-full"></div>
@@ -761,24 +948,30 @@ export function ChatConversationScreen() {
         </div>
       </header>
 
+      {connection && !readOnly && (
+        <div role="status" className="py-1 text-center text-sm bg-amber-50 text-amber-900">
+          {connection}
+          {connection === 'Sync failed' && <button className="ml-3 underline"
+            onClick={() => retrySync.current?.()}>Retry</button>}
+        </div>
+      )}
+
       {/* Messages */}
       <div
         ref={messagesListRef}
         onScroll={handleMessagesScroll}
-        className="flex-1 overflow-y-auto px-4 py-6 space-y-4"
+        className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] overscroll-contain px-3 py-4 space-y-3"
       >
         {isLoadingOlder && (
           <div className="text-center text-xs text-gray-500">
             Loading older messages...
           </div>
         )}
-        {/* Date Separator */}
-        <div className="flex items-center justify-center">
-          <span className="px-3 py-1 bg-gray-200 text-gray-600 text-xs rounded-full">
-            Today
-          </span>
-        </div>
-
+        {!isLoadingOlder && hasMoreMessages && (
+          <button className="block mx-auto text-sm text-blue-700 py-2" onClick={loadOlderMessages}>
+            {historyError ? 'Retry loading messages' : 'Load earlier messages'}
+          </button>
+        )}
         {normalizedMessages.map((message, index) => {
           const showAvatar =
             message.sender === 'them' &&
@@ -786,8 +979,11 @@ export function ChatConversationScreen() {
               normalizedMessages[index + 1]?.sender !== 'them');
 
           return (
+            <Fragment key={message.id}>
+            {(index === 0 || new Date(normalizedMessages[index - 1].createdAt).toDateString() !== new Date(message.createdAt).toDateString()) && (
+              <div className="text-center text-xs text-gray-500 py-2">{dayLabel(new Date(message.createdAt))}</div>
+            )}
             <div
-              key={message.id}
               className={`flex ${message.sender === 'me' ? 'justify-end' : 'justify-start'}`}
             >
               {message.sender === 'them' && (
@@ -810,7 +1006,7 @@ export function ChatConversationScreen() {
               )}
 
               <div
-                className={`flex flex-col w-full ${message.sender === 'me' ? 'items-end' : 'items-start'}`}
+                className={`flex flex-col w-full min-w-0 ${message.sender === 'me' ? 'items-end' : 'items-start'}`}
               >
                 <div
                   className={`max-w-[75%] rounded-2xl px-4 py-3 ${
@@ -819,13 +1015,17 @@ export function ChatConversationScreen() {
                       : 'bg-white border border-gray-200 rounded-bl-sm'
                   }`}
                 >
-                  {message.text && <p className="break-words">{message.text}</p>}
+                  {message.text && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>}
                   {message.attachmentUrl && message.attachmentType === 'image' && (
                     <img
                       src={message.attachmentUrl}
                       alt={message.attachmentName || 'Image'}
                       loading="lazy"
-                      className={`${message.text ? 'mt-2' : ''} max-w-full rounded-lg cursor-pointer`}
+                      onLoad={() => {
+                        const list = messagesListRef.current;
+                        if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+                      }}
+                      className={`${message.text ? 'mt-2' : ''} max-w-full max-h-72 object-contain rounded-lg`}
                     />
                   )}
                   {message.attachmentUrl && message.attachmentType === 'document' && (
@@ -845,13 +1045,14 @@ export function ChatConversationScreen() {
                   {message.sender === 'them' && <SafetyActions type="message" id={message.id}
                     label={message.text || message.attachmentName} />}
                   {message.sender === 'me' && (
-                    <span className="text-blue-600">
-                      {message.read ? '✓✓' : '✓'}
+                    <span className="text-blue-600" aria-label={message.isOptimistic ? 'Sending' : message.read ? 'Read' : 'Sent'}>
+                      {message.isOptimistic ? 'Sending...' : message.read ? '✓✓' : '✓'}
                     </span>
                   )}
                 </div>
               </div>
             </div>
+            </Fragment>
           );
         })}
 
@@ -887,31 +1088,27 @@ export function ChatConversationScreen() {
           </div>
         )}
 
-        <div ref={messagesEndRef} />
       </div>
+      {away && (
+        <div className="relative">
+          <button type="button" title="Jump to latest" onClick={() => {
+            followLatest.current = true;
+            setNewCount(0);
+            setAway(false);
+            messagesListRef.current.scrollTop = messagesListRef.current.scrollHeight;
+            void markConversationRead();
+          }} className="absolute right-4 bottom-3 bg-white shadow-md rounded-full flex items-center gap-2 text-blue-700 p-3 border">
+            <ArrowDown size={18} />{newCount > 0 && <span>{newCount} new</span>}
+          </button>
+        </div>
+      )}
 
       {readOnly ? (
         <p className="bg-white border-t text-center text-sm text-gray-600 p-5">Messaging unavailable. This chat is read-only.</p>
       ) : <>
-      {/* Quick Replies */}
-      <div className="bg-white border-t border-gray-200 px-4 py-2">
-        <div className="flex gap-2 overflow-x-auto pb-2">
-          {quickReplies.map((reply, index) => (
-            <button
-              key={index}
-              onClick={() => setMessageText(reply)}
-              className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm rounded-full whitespace-nowrap transition-colors"
-            >
-              {reply}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Trade Action Button */}
-      {conversationMeta?.listing?.ownerId === partnerId && partnerId && (
-      <div className="bg-gradient-to-r from-blue-50 to-purple-50 border-t border-blue-200 px-4 py-3">
-        <button
+      <div className="bg-white border-t flex gap-2 overflow-x-auto px-3 py-2 shrink-0 group-data-[compact]:hidden">
+        {conversationMeta?.listing?.ownerId === partnerId && partnerId && (
+          <button
           onClick={() =>
             navigate('/homeFeed/trade-negotiation', {
               state: {
@@ -925,16 +1122,42 @@ export function ChatConversationScreen() {
               },
             })
           }
-          className="w-full bg-white border-2 border-blue-400 text-blue-600 font-medium py-3 rounded-xl hover:bg-blue-50 transition-all shadow-sm hover:shadow-md flex items-center justify-center gap-2"
-        >
-          <span className="text-xl">🤝</span>
-          <span>Propose a Trade</span>
-        </button>
+            className="flex items-center gap-1.5 bg-blue-50 text-blue-700 font-medium text-sm px-3 py-2 rounded-full whitespace-nowrap">
+            <Handshake size={16} /> Propose a Trade
+          </button>
+        )}
+        {quickReplies.map(reply => (
+          <button key={reply} onClick={() => { setFailedSend(prev => prev?.restored ? null : prev); setMessageText(reply); textareaRef.current?.focus(); }}
+            className="px-3 py-2 bg-gray-100 text-gray-700 text-sm rounded-full whitespace-nowrap">
+            {reply}
+          </button>
+        ))}
       </div>
-      )}
 
       {/* Input */}
-      <div className="bg-white border-t border-gray-200 px-4 py-3 safe-area-bottom">
+
+      <div className="shrink-0 bg-white border-t border-gray-200 px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {failedSend && (
+          <div role="alert" className="flex gap-2 items-center justify-between p-2 text-sm text-red-700">
+            <span className="truncate">Not sent: {failedSend.text || failedSend.attachment?.name}</span>
+            <button className="font-medium p-1" onClick={() => handleSend(failedSend)}>Retry</button>
+            <button title="Dismiss" onClick={() => {
+              if (!failedSend.restored && failedSend.attachment?.previewUrl) URL.revokeObjectURL(failedSend.attachment.previewUrl);
+              setFailedSend(null);
+            }}><X size={18} /></button>
+          </div>
+        )}
+        {attachmentUploading && (
+          <div className="flex items-center gap-3 px-2 text-sm text-gray-600">
+            <span role="status">{uploadPercent === 100 ? 'Processing file...' : 'Uploading...'}</span>
+            <progress aria-label="Upload progress" className="min-w-0 flex-1 accent-blue-600" max="100" value={uploadPercent ?? undefined} />
+            <button type="button" aria-label="Cancel upload" className="p-3" onClick={() => {
+              uploadRef.current?.abort();
+              uploadRef.current = null;
+              setAttachmentUploading(false);
+            }}><X size={18} /></button>
+          </div>
+        )}
         {/* Attachment Preview Chip */}
         {pendingAttachment && (
           <div className="flex items-center gap-2 mb-2 px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-xl">
@@ -957,6 +1180,7 @@ export function ChatConversationScreen() {
                 if (pendingAttachment.previewUrl) {
                   URL.revokeObjectURL(pendingAttachment.previewUrl);
                 }
+                setFailedSend(null);
                 setPendingAttachment(null);
               }}
               className="p-1 hover:bg-gray-200 rounded-full transition-colors flex-shrink-0"
@@ -981,7 +1205,7 @@ export function ChatConversationScreen() {
           <button
             type="button"
             onClick={() => attachmentInputRef.current?.click()}
-            disabled={isSending || attachmentUploading || !!pendingAttachment}
+            disabled={isSending || attachmentUploading || !!pendingAttachment || !!failedSend}
             aria-label="Open file picker"
             className="p-2.5 hover:bg-gray-100 rounded-full transition-colors flex-shrink-0 mb-1 disabled:opacity-50"
           >
@@ -993,11 +1217,12 @@ export function ChatConversationScreen() {
           </button>
 
           {/* Input Field + Emoji Button */}
-          <div className="relative flex-1 bg-gray-100 rounded-3xl px-4 py-2 flex items-end gap-2">
+          <div className="relative min-w-0 flex-1 bg-gray-100 rounded-3xl px-3 py-2 flex items-end gap-2">
             <textarea
               ref={textareaRef}
               value={messageText}
               onChange={(e) => {
+                if (failedSend?.restored) setFailedSend(null);
                 setMessageText(e.target.value);
 
                 // Emit typing indicator with debouncing
@@ -1030,14 +1255,15 @@ export function ChatConversationScreen() {
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia?.('(pointer: coarse)').matches) {
                   e.preventDefault();
-                  handleSend();
+                  handleSend(failedSend?.restored ? failedSend : null);
                 }
               }}
               placeholder="Type a message..."
               rows={1}
-              className="flex-1 bg-transparent resize-none focus:outline-none max-h-32"
+              maxLength={5000}
+              className="min-w-0 flex-1 text-base bg-transparent resize-none focus:outline-none max-h-28"
               style={{ minHeight: '24px' }}
             />
 
@@ -1056,7 +1282,7 @@ export function ChatConversationScreen() {
               {showEmojiPicker && (
                 <div
                   ref={emojiPickerRef}
-                  className="absolute bottom-full right-0 mb-2 z-50"
+                  className="absolute bottom-full right-0 mb-2 z-50 w-[min(340px,calc(100vw-6rem))]"
                 >
                   <Suspense
                     fallback={
@@ -1064,6 +1290,8 @@ export function ChatConversationScreen() {
                     }
                   >
                     <EmojiPicker
+                      width="100%"
+                      height="min(350px, 45dvh)"
                       onEmojiClick={handleEmojiClick}
                       lazyLoadEmojis
                     />
@@ -1076,8 +1304,8 @@ export function ChatConversationScreen() {
           {/* Send Button */}
           {(messageText.trim() || pendingAttachment) && (
             <button
-              onClick={handleSend}
-              disabled={isSending}
+              onClick={() => handleSend(failedSend?.restored ? failedSend : null)}
+              disabled={isSending || attachmentUploading || !!(failedSend && !failedSend.restored)}
               aria-label="Send message"
               className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center hover:bg-blue-700 transition-colors flex-shrink-0 mb-1 disabled:opacity-50"
             >

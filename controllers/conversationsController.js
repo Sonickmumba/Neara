@@ -19,6 +19,7 @@ async function markConversationReadForUser(db, conversationId, userId) {
     WHERE conversation_id = $1
       AND sender_id <> $2
       AND is_read = false
+    RETURNING id
     `,
     [conversationId, userId]
   );
@@ -36,6 +37,7 @@ async function markConversationReadForUser(db, conversationId, userId) {
   );
 
   return {
+    ids: messagesResult.rows.map(row => row.id),
     messagesRead: messagesResult.rowCount,
     notificationsRead: notificationsResult.rowCount,
   };
@@ -152,7 +154,7 @@ exports.getUserConversations = async (req, res, next) => {
     const result = await pool.query(
       `
       SELECT 
-        c.*,
+        c.*, COALESCE(c.last_message_at,c.created_at)::text AS cursor_time,
         l.title AS listing_title,
 
         CASE 
@@ -186,10 +188,10 @@ exports.getUserConversations = async (req, res, next) => {
         END AS partner_profile_image_url,
 
         (
-          SELECT m.content
+          SELECT COALESCE(m.content, m.attachment_name, m.attachment_type)
           FROM messages m
           WHERE m.conversation_id = c.id
-          ORDER BY m.created_at DESC
+          ORDER BY m.created_at DESC, m.id DESC
           LIMIT 1
         ) AS last_message,
 
@@ -220,7 +222,7 @@ exports.getUserConversations = async (req, res, next) => {
       params
     );
 
-    const countsResult = await pool.query(
+    const countsResult = req.query.includeCounts === 'false' ? null : await pool.query(
       `
       SELECT
         COUNT(*)::int AS all_count,
@@ -249,7 +251,7 @@ exports.getUserConversations = async (req, res, next) => {
       [userId]
     );
 
-    const counts = countsResult.rows[0] || {
+    const counts = countsResult?.rows[0] || {
       all_count: 0,
       unread_count: 0,
       active_trades_count: 0,
@@ -258,28 +260,21 @@ exports.getUserConversations = async (req, res, next) => {
     const hasMore = result.rows.length > limit;
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
     const conversations = rows;
-
-    // add timeAgo key to each conversation
-    conversations.forEach((conv) => {
+    const nextCursor = hasMore
+      ? { before: rows.at(-1).cursor_time, beforeId: rows.at(-1).id }
+      : null;
+    for (const conv of conversations) {
+      delete conv.cursor_time;
       conv.timeAgo = timeAgo(conv.last_message_at || conv.created_at);
       conv.unread_count = Number(conv.unread_count || 0);
-    });
-
-    const nextCursor = conversations.length
-      ? {
-          before:
-            conversations[conversations.length - 1].last_message_at ||
-            conversations[conversations.length - 1].created_at,
-          beforeId: conversations[conversations.length - 1].id,
-        }
-      : null;
+    }
 
     res.json({
       success: true,
       count: conversations.length,
       hasMore,
       nextCursor,
-      counts: {
+      counts: countsResult && {
         all: Number(counts.all_count || 0),
         unread: Number(counts.unread_count || 0),
         activeTrades: Number(counts.active_trades_count || 0),
@@ -358,8 +353,12 @@ exports.getMessages = async (req, res, next) => {
   try {
     const { conversationId } = req.params;
     const userId = req.user.id;
-    const before = req.query.before;
-    const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 100);
+    const { before, beforeId } = req.query;
+    const limit = Math.min(Math.max(Math.floor(Number(req.query.limit) || 40), 1), 100);
+    if ((before !== undefined && (typeof before !== 'string' || !Number.isFinite(Date.parse(before)))) ||
+        (beforeId !== undefined && (!before || typeof beforeId !== 'string' || !beforeId || beforeId.length > 36))) {
+      return res.status(400).json({ message: 'Invalid message cursor.' });
+    }
 
     // check if user is part of the conversation
     const conversationResult = await pool.query(
@@ -375,48 +374,38 @@ exports.getMessages = async (req, res, next) => {
       });
     }
 
-    let messagesResult;
-
+    const params = [conversationId, limit + 1];
+    let boundary = '';
     if (before) {
-      messagesResult = await pool.query(
-        `
-        SELECT m.*, u.name as sender_name
-        FROM messages m
-        JOIN users u ON m.sender_id = u.id
-        WHERE m.conversation_id = $1
-          AND m.created_at < $2::timestamp
-        ORDER BY m.created_at DESC
-        LIMIT $3
-        `,
-        [conversationId, before, limit + 1]
-      );
-    } else {
-      messagesResult = await pool.query(
-        `
-        SELECT m.*, u.name as sender_name
-        FROM messages m
-        JOIN users u ON m.sender_id = u.id
-        WHERE m.conversation_id = $1
-        ORDER BY m.created_at DESC
-        LIMIT $2
-        `,
-        [conversationId, limit + 1]
-      );
+      params.push(before);
+      boundary = 'AND m.created_at < $3::timestamp';
+      if (beforeId) {
+        params.push(beforeId);
+        boundary = 'AND (m.created_at,m.id) < ($3::timestamp,$4)';
+      }
     }
+    const messagesResult = await pool.query(
+      `SELECT m.*, m.created_at::text AS cursor_time, u.name AS sender_name
+       FROM messages m JOIN users u ON m.sender_id = u.id
+       WHERE m.conversation_id = $1 ${boundary}
+       ORDER BY m.created_at DESC, m.id DESC LIMIT $2`, params
+    );
 
     const hasMore = messagesResult.rows.length > limit;
     const slice = hasMore
       ? messagesResult.rows.slice(0, limit)
       : messagesResult.rows;
     const messages = [...slice].reverse();
+    const cursor = hasMore ? { before: messages[0].cursor_time, beforeId: messages[0].id } : null;
     for (const message of messages) {
+      delete message.cursor_time;
       if (message.attachment_url) {
         message.attachment_url = attachmentPath(conversationId, message.id);
       }
     }
 
-    // Mark messages as read
-    if (!before) {
+    // Older clients rely on the GET side effect. New clients acknowledge visible chats explicitly.
+    if (!before && req.query.markRead !== 'false') {
       await markConversationReadForUser(pool, conversationId, userId);
     }
 
@@ -425,6 +414,7 @@ exports.getMessages = async (req, res, next) => {
       count: messages.length,
       hasMore,
       nextCursor: messages.length ? messages[0].created_at : null,
+      cursor,
       data: messages,
     });
   } catch (error) {
@@ -447,6 +437,7 @@ exports.markConversationAsRead = async (req, res, next) => {
       FROM conversations
       WHERE id = $1
         AND (participant1_id = $2 OR participant2_id = $2)
+      FOR UPDATE
       `,
       [conversationId, userId]
     );
@@ -459,7 +450,7 @@ exports.markConversationAsRead = async (req, res, next) => {
       });
     }
 
-    const counts = await markConversationReadForUser(
+    const { ids, ...counts } = await markConversationReadForUser(
       client,
       conversationId,
       userId
@@ -467,6 +458,14 @@ exports.markConversationAsRead = async (req, res, next) => {
 
     await client.query('COMMIT');
 
+    const io = req.app.get('io');
+    if (io && ids.length) {
+      for (let i = 0; i < ids.length; i += 100) {
+        io.to(conversationId).emit('messages_read', {
+          conversationId, readerId: userId, ids: ids.slice(i, i + 100),
+        });
+      }
+    }
     res.json({
       success: true,
       message: 'Conversation marked as read',
@@ -488,7 +487,7 @@ exports.sendMessage = async (req, res, next) => {
   try {
     const { conversationId } = req.params;
     const content = req.body.content || req.body.message;
-    const { attachment_id: attachmentId } = req.body;
+    const { attachment_id: attachmentId, client_message_id: clientId } = req.body;
     const userId = req.user.id;
     const io = req.app.get('io');
 
@@ -518,7 +517,7 @@ exports.sendMessage = async (req, res, next) => {
     // check if user is part of the conversation
     const conversationResult = await client.query(
       `SELECT * FROM conversations WHERE id = $1 AND (participant1_id = $2 OR participant2_id = $3)
-       AND NOT ${blockedSql('participant1_id','participant2_id')}`,
+       AND NOT ${blockedSql('participant1_id','participant2_id')} FOR UPDATE`,
       [conversationId, userId, userId]
     );
     if (conversationResult.rows.length === 0) {
@@ -530,7 +529,27 @@ exports.sendMessage = async (req, res, next) => {
       });
     }
 
-    // create message
+    // The conversation lock serializes concurrent retries before a one-use upload is consumed.
+    if (clientId) {
+      const { rows } = await client.query(
+        `SELECT m.*, u.name AS sender_name, a.id AS upload_id
+         FROM messages m JOIN users u ON u.id=m.sender_id
+         LEFT JOIN chat_attachments a ON a.message_id=m.id
+         WHERE m.conversation_id=$1 AND m.sender_id=$2 AND m.client_message_id=$3`,
+        [conversationId, userId, clientId]
+      );
+      const saved = rows[0];
+      if (saved) {
+        await client.query('COMMIT');
+        transactionStarted = false;
+        if (saved.content !== (trimmedContent || null) || saved.upload_id !== (attachmentId || null)) {
+          return res.status(409).json({ message: 'This message ID was already used.' });
+        }
+        delete saved.upload_id;
+        return res.json({ success: true, data: saved });
+      }
+    }
+
     const messageId = generateId();
     let attachment;
     if (attachmentId) {
@@ -553,8 +572,8 @@ exports.sendMessage = async (req, res, next) => {
       };
     }
     await client.query(
-      `INSERT INTO messages (id, conversation_id, sender_id, content, attachment_url, attachment_type, attachment_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO messages (id, conversation_id, sender_id, content, attachment_url, attachment_type, attachment_name, client_message_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         messageId,
         conversationId,
@@ -563,6 +582,7 @@ exports.sendMessage = async (req, res, next) => {
         attachment?.url || null,
         attachment?.type || null,
         attachment?.name || null,
+        clientId || null,
       ]
     );
 
@@ -622,6 +642,8 @@ exports.sendMessage = async (req, res, next) => {
 
     await client.query('COMMIT');
     transactionStarted = false;
+    client.release();
+    client = null;
 
     // Broadcast via Socket.IO to the room
     if (io) {
@@ -629,10 +651,7 @@ exports.sendMessage = async (req, res, next) => {
     }
 
     // Send Web Push notification if the recipient is not actively viewing this conversation
-    const presenceMap = io?.presenceMap;
-    const recipientIsPresent = presenceMap
-      ?.get(conversationId)
-      ?.has(String(recipientId));
+    const recipientIsPresent = await io?.isConversationVisible?.(conversationId, recipientId);
 
     if (!recipientIsPresent) {
       const pushBody = trimmedContent

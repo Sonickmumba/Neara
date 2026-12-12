@@ -20,7 +20,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import { ChatConversationScreen } from './ChatConversationScreen';
@@ -221,6 +221,21 @@ describe('ChatConversationScreen — attachment upload', () => {
       screen.getByRole('button', { name: /open file picker/i })
     );
   }
+
+  it('shows upload progress and ignores a response after cancellation', async () => {
+    let finish;
+    apiClient.post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await waitForReady();
+    fireEvent.change(screen.getByLabelText(/attach file/i), { target: { files: [makeFile()] } });
+    const { signal, onUploadProgress } = apiClient.post.mock.calls[0][2];
+    act(() => onUploadProgress({ loaded: 3, total: 4 }));
+    expect(screen.getByRole('progressbar')).toHaveAttribute('value', '75');
+    fireEvent.click(screen.getByLabelText('Cancel upload'));
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ data: { data: { attachment_id: 'cancelled' } } }));
+    expect(screen.queryByLabelText('Remove attachment')).toBeNull();
+    expect(screen.getByLabelText('Open file picker')).toBeEnabled();
+  });
 
   it('shows a spinner while the upload is in-flight', async () => {
     // Never resolves — keeps spinner visible
@@ -443,7 +458,10 @@ describe('ChatConversationScreen — send with attachment', () => {
       const calls = apiClient.post.mock.calls;
       const sendCall = calls.find((c) => c[0].includes('/messages'));
       expect(sendCall).toBeTruthy();
-      expect(sendCall[1]).toEqual({ attachment_id: 'file-1' });
+      expect(sendCall[1]).toEqual({
+        attachment_id: 'file-1',
+        client_message_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      });
     });
   });
 

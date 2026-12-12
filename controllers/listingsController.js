@@ -1,3 +1,4 @@
+const { offer, ownerOffer, sponsoredListing } = require('../utils/promotions');
 const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
 const { validationResult } = require('express-validator');
 const pool = require('../config/database');
@@ -211,8 +212,11 @@ exports.getAllListings = async (req, res, next) => {
       }
     });
 
+    const showSponsor = req.query.sponsored === 'true' && !before && safePage === 1 && status === 'active'
+      && !type && !category && !search && !radius && !hasViewportBounds && offer();
+    const sponsored = showSponsor ? await sponsoredListing(pool, req.user?.id ?? null) : null;
     res.json({
-      success: true,
+      success: true, sponsored,
       page: safePage, hasMore, nextCursor,
       limit: safeLimit,
       count: rows.length,
@@ -277,6 +281,7 @@ exports.getListingsById = async (req, res, next) => {
 
     const listing = rows[0];
     sanitizeListing(listing);
+    if (listing.user_id === req.user?.id && offer()) listing.promotion = await ownerOffer(pool, listing);
     listing.timeAgo = timeAgo(listing.created_at);
 
     // Round to 1 decimal place — consistent with getAllListings

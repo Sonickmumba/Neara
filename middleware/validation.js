@@ -360,6 +360,7 @@ const validateCreateConversation = [
 ];
 
 const validateSendMessage = [
+  body('client_message_id').optional().isString().isUUID().withMessage('Invalid client message ID'),
   param('conversationId').isUUID().withMessage('Invalid conversation ID'),
   body('content')
     .optional()

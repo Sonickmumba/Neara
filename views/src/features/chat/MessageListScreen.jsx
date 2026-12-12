@@ -65,6 +65,7 @@ export function MessageListScreen() {
         const params = {
           limit: PAGE_SIZE,
           filter,
+          ...(append ? { includeCounts: false } : {}),
           ...(debouncedSearch ? { search: debouncedSearch } : {}),
           ...(cursor?.before ? { before: cursor.before } : {}),
           ...(cursor?.beforeId ? { beforeId: cursor.beforeId } : {}),
@@ -212,7 +213,7 @@ export function MessageListScreen() {
       setConversations((prev) => prev.filter((item) => item.id !== chat.id));
       setCounts((prev) => ({
         all: Math.max(0, Number(prev.all || 0) - 1),
-        unread: Math.max(0, Number(prev.unread || 0) - unread),
+        unread: Math.max(0, Number(prev.unread || 0) - (unread > 0 ? 1 : 0)),
         activeTrades: Math.max(
           0,
           Number(prev.activeTrades || 0) - (hasActiveTrade ? 1 : 0)
@@ -253,7 +254,7 @@ export function MessageListScreen() {
   );
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="h-[calc(100dvh-4rem)] flex flex-col bg-gray-50">
       {/* Header */}
       <header className="bg-white border-b border-gray-200 sticky top-0 z-10">
         <div className="px-4 py-4">
@@ -266,8 +267,8 @@ export function MessageListScreen() {
             </button>
             <h2 className="flex-1">Messages</h2>
             <div className="text-sm text-gray-500">
-              {filteredChats.length} conversation
-              {filteredChats.length !== 1 ? 's' : ''}
+              {debouncedSearch ? filteredChats.length : counts.all} conversation
+              {(debouncedSearch ? filteredChats.length : counts.all) !== 1 ? 's' : ''}
             </div>
           </div>
 
@@ -356,7 +357,7 @@ export function MessageListScreen() {
         <div
           ref={listRef}
           onScroll={handleScroll}
-          className="divide-y divide-gray-200 overflow-y-auto max-h-[calc(100vh-240px)]"
+          className="divide-y divide-gray-200 overflow-y-auto min-h-0 flex-1 overscroll-contain pb-8"
         >
           {filteredChats.map((chat) => {
             const isDragging = draggingChatId === chat.id;
@@ -422,7 +423,7 @@ export function MessageListScreen() {
 
                     {Number(chat.unread_count) > 0 && (
                       <div className="absolute -top-1 -right-1 w-6 h-6 bg-blue-600 rounded-full flex items-center justify-center text-white text-xs font-bold border-2 border-white">
-                        {chat.unread_count}
+                        {chat.unread_count > 99 ? '99+' : chat.unread_count}
                       </div>
                     )}
                   </div>
@@ -467,7 +468,7 @@ export function MessageListScreen() {
 
                     {/* Listing Reference and Status */}
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs text-gray-500">
+                      <span className="text-xs text-gray-500 truncate">
                         Re: {chat.listing_title}
                       </span>
                       {!!chat.has_active_trade && (

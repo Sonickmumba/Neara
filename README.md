@@ -259,6 +259,46 @@ After Phase 3, run `npm run db:migrate:phase4` before deploying the new server a
 - A direct match is an active listing from another account with the opposite type, same category and at least one meaningful shared title word. Title matching uses English stemming, not semantic or multilingual similarity. Open one of your active listings to see just its matches.
 - Change interests from For You or Settings > Feed interests. Empty preferences are allowed. Settings > Notifications controls in-app match alerts, off by default. Creating a listing can generate one alert per recipient even if saved searches and neighborhood alerts also match.
 
+## Phase 5 rollout
+
+After Phase 4, run `npm run db:migrate:phase5` before deploying the server, then deploy the rebuilt client. Fresh installs use `db/schema.sql`. The migration adds a nullable message retry ID and indexes for messaging, unread notifications and active trades. Schedule a low-write window for large tables. If the three-second lock timeout expires, rerun the migration once contention clears.
+
+- Retry the same send with its original `client_message_id` UUID and unchanged text and attachment ID. The server returns the existing message without another notification or broadcast. Changing the payload under that ID returns 409. Retry state is in memory, not a persistent offline queue.
+- Message history returns a `cursor` with `before` and `beforeId`. Pass both back unchanged. The legacy `nextCursor` string is still available. The inbox can omit repeated totals with `includeCounts=false`.
+- The chat requests `markRead=false`, then acknowledges reads when visible at the latest messages. On reconnect it automatically recovers up to five pages; earlier history can still be loaded manually.
+- Run `npm test` and, on a local test database, `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js`. Before releasing, check two signed-in devices: open the keyboard, rotate, send an attachment, background one device and reconnect after missed messages. Verify the unread badge clears on return to the latest message.
+
+## Phase 6 rollout
+
+After Phase 5, install server dependencies with `npm ci` and apply `npm run db:migrate:phase6` before enabling promotions. Fresh databases use `db/schema.sql`. Rebuild the client. All optional features below default to off. The existing PostgreSQL session store is unchanged.
+
+### Scaling and monitoring
+
+- Set `DB_POOL_MAX` per process (default 10). Budget for all replicas including rolling deployments, migrations and administrative connections. Do not increase the pool without checking database capacity.
+- For multiple workers, set the same `REDIS_URL`, database, session secret and app config on every replica. Use a private dedicated Redis service per environment with TLS, pub/sub and scripting enabled. Configure load balancer affinity for Socket.IO polling, WebSocket upgrades and one trusted proxy hop. Without Redis, use a single worker: presence, broadcasts and rate limits stay local.
+- Configure restart on failure. Redis loss terminates the configured worker so it cannot keep stale chat permissions. SIGTERM/SIGINT stop traffic and close sockets, Redis and Postgres; allow more than the 15-second shutdown deadline.
+- Probe `/health/live` for process liveness and `/health/ready` for traffic routing (PostgreSQL, configured Redis and drain state; 503 on failure). Keep the existing `/api/status` for compatibility.
+- Set a random `METRICS_TOKEN` secret to expose `/metrics` with HTTP Bearer authentication. Without it the endpoint returns 404. Scrape each instance privately under the Prometheus job name `neara` using a credentials file, load [alert rules](ops/neara.rules.yml) and configure Alertmanager routing. Tune the thresholds against real traffic. Correlate slow requests and server errors using the `X-Request-Id` response header and JSON logs.
+- Verify using `npm test`, `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js` (local PostGIS) and `NEARA_TEST_REDIS=1 node --test test/infrastructure.test.js` (local redis-server, temporary private socket). These check correctness, not production throughput.
+
+### Promoted listings
+
+Configure these server variables consistently before switching on. The price is an example only, not a default.
+
+```dotenv
+PROMOTIONS_ENABLED=false
+PROMOTION_PRICE_NGWEE=2500
+PROMOTION_DAYS=7
+PROMOTION_REVIEWER_IDS=
+PROMOTION_PAYMENT_INSTRUCTIONS=
+```
+
+Supply comma-separated reviewer user IDs and public payment instructions, including how to associate a payment with the request ID. Never include private credentials. The example price is ZMW 25.00; durations are 1-30 days. Set `PROMOTIONS_ENABLED=true` and restart only when the manual payment process is operational.
+
+Verified owners open their active listing, select **Promote listing** and request the displayed quote. Amount and duration are stored with the request. Reviewers open **Settings > Promotion payments**, match the request ID and exact amount to an independently verified payment, and record its unique transaction reference. They cannot approve their own requests. The app neither collects money nor issues refunds. Handle unmatched payments, rejected requests and refunds manually. Confirmed requests remain in `listing_promotions` for reconciliation even after a listing is deleted.
+
+One eligible, labeled sponsored listing rotates on first-page All feed requests; the organic cursor, search and For You ranking are unchanged. Only active, unblocked, non-hidden listings qualify. Placement time continues while paused. Disabling promotions hides the slot and stops new requests and reviews without deleting records or pausing the clock.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.
@@ -380,7 +420,7 @@ The server emits/receives these events on authenticated socket connections:
 | `typing` | Client → Server | Typing indicator |
 | `typing_update` | Server → Client | Broadcast typing state |
 
-Presence tracking (`presenceMap`) prevents push notifications from firing when the recipient is already viewing the conversation.
+Presence tracking distinguishes connected devices from visible chats. A visible conversation on any connected device suppresses push for that conversation.
 
 ---
 
@@ -392,7 +432,7 @@ Push notifications use the [Web Push API](https://developer.mozilla.org/en-US/do
 1. Frontend registers `/sw.js` as a service worker
 2. User enables push in Settings → browser permission prompt
 3. Frontend subscribes via `PushManager.subscribe()` and POSTs the subscription to `/api/push/subscribe`
-4. When a message is sent, the server checks `presenceMap` — if the recipient is offline or away from the conversation, `pushService.sendPushToUser()` delivers a notification
+4. When a message is sent, the server checks for a visible conversation socket. If none is visible, `pushService.sendPushToUser()` delivers a notification
 5. Expired subscriptions (HTTP 410/404 from the push service) are automatically cleaned up from the DB
 
 To generate VAPID keys for a new deployment:
@@ -473,7 +513,7 @@ npm run test:watch  # watch mode
 ### 💰 Monetization Options (for sustainability)
 
 - [ ] **Premium Membership** — ad-free experience, unlimited listings, priority support, and advanced analytics
-- [ ] **Promoted Listings** — boost listing visibility for greater reach
+- [x] **Promoted Listings** — boost listing visibility for greater reach
 - [ ] **Local Business Partnerships** — sponsored content from neighborhood shops and businesses
 - [ ] **Freemium Model** — basic features free; charge for premium upgrades
 
