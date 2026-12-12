@@ -3,7 +3,7 @@ import { useFavoriteToggle } from '../hooks/useFavoriteToggle';
 
 export function FavoriteButton({
   listingId,
-  initialIsFavorited = false,
+  initialIsFavorited,
   size = 'md',
   className = '',
   onToggle,

@@ -15,7 +15,7 @@ const {
   listingLocationNotNullSql,
   listingWithinRadiusKmExpression,
 } = require('../utils/spatial');
-const { createNotification } = require('./notificationsController');
+const { validFilters, matchesText, notifyMatches } = require('./listingSearch');
 
 /**
  * GET /listings
@@ -36,6 +36,7 @@ exports.getAllListings = async (req, res, next) => {
       maxLat,
       minLng,
       maxLng,
+      before, beforeId,
       page = 1,
       limit = 20,
     } = req.query;
@@ -66,8 +67,19 @@ exports.getAllListings = async (req, res, next) => {
     const refLat = queryLat ?? userLat;
     const refLng = queryLng ?? userLng;
 
-    const params = [];
-    let idx = 1;
+    if (!validFilters(req.query) ||
+        !['active', 'completed', 'reserved', 'expired', 'cancelled'].includes(status) ||
+        ((before !== undefined || beforeId !== undefined) &&
+          (typeof before !== 'string' || !Number.isFinite(Date.parse(before)) ||
+           typeof beforeId !== 'string' || !beforeId || beforeId.length > 36))) {
+      return res.status(400).json({ message: 'Invalid search filters or cursor.' });
+    }
+    if (radius !== undefined && (refLat == null || refLng == null ||
+        !(toFiniteNumberOrNull(radius) > 0))) {
+      return res.status(400).json({ message: 'Choose a valid radius and set a profile location.' });
+    }
+    const params = [req.user?.id ?? null];
+    let idx = 2;
 
     /* ---------------------------
        Distance SQL fragment
@@ -136,7 +148,8 @@ exports.getAllListings = async (req, res, next) => {
     ---------------------------- */
     let query = `
       SELECT
-        l.*,
+        l.*, l.created_at::text AS cursor_time,
+        EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = $1 AND f.listing_id = l.id) AS is_favorited,
         u.name AS author_name,
         u.neighborhood,
         u.rating AS author_rating,
@@ -165,29 +178,32 @@ exports.getAllListings = async (req, res, next) => {
       params.push(category);
     }
 
-    if (search) {
-      query += `
-        AND (
-          l.title ILIKE $${idx}
-          OR l.description ILIKE $${idx}
-        )
-      `;
-      params.push(`%${search}%`);
-      idx++;
+    if (search?.trim()) {
+      query += ' AND ' + matchesText('$' + idx++);
+      params.push(search.trim());
+    }
+    if (before) {
+      query += ` AND (l.created_at, l.id) < ($${idx++}::timestamp, $${idx++})`;
+      params.push(before, beforeId);
     }
 
     query += `
       ${boundsWhere}
       ${distanceWhere}
-      ORDER BY l.created_at DESC
+      ORDER BY l.created_at DESC, l.id DESC
       LIMIT $${idx++} OFFSET $${idx}
     `;
 
-    params.push(safeLimit, offset);
+    params.push(safeLimit + 1, before ? 0 : offset);
 
     const { rows } = await pool.query(query, params);
 
+    const hasMore = rows.length > safeLimit;
+    if (hasMore) rows.pop();
+    const last = rows.at(-1);
+    const nextCursor = hasMore ? { before: last.cursor_time, beforeId: last.id } : null;
     rows.forEach((listing) => {
+      delete listing.cursor_time;
       sanitizeListing(listing);
       listing.timeAgo = timeAgo(listing.created_at);
       if (listing.distance !== null) {
@@ -197,7 +213,7 @@ exports.getAllListings = async (req, res, next) => {
 
     res.json({
       success: true,
-      page: safePage,
+      page: safePage, hasMore, nextCursor,
       limit: safeLimit,
       count: rows.length,
       data: rows,
@@ -393,6 +409,7 @@ exports.getSimilarListings = async (req, res, next) => {
  * from the creator's stored location (req.user.location_lat / location_lng).
  */
 exports.createListing = async (req, res, next) => {
+  let client;
   try {
     const usePostgis = await hasPostgisLocationColumns(pool);
     const errors = validationResult(req);
@@ -415,7 +432,7 @@ exports.createListing = async (req, res, next) => {
     let finalImageUrls = [];
     if (image_urls) {
       try {
-        finalImageUrls = JSON.parse(image_urls);
+        finalImageUrls = Array.isArray(image_urls) ? image_urls : JSON.parse(image_urls);
         // Validate that all URLs are proper HTTP/HTTPS URLs
         const urlRegex = /^https?:\/\/.+/;
         finalImageUrls = finalImageUrls.filter((url) => urlRegex.test(url));
@@ -449,13 +466,15 @@ exports.createListing = async (req, res, next) => {
 
     const listingId = generateId();
 
-    await pool.query(
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query(
       `
       INSERT INTO listings (
         id, user_id, type, category, title,
-        description, location_lat, location_lng, image_urls
+        description, location_lat, location_lng, image_urls, availability, trading_for, location_label
       )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       `,
       [
         listingId,
@@ -467,6 +486,7 @@ exports.createListing = async (req, res, next) => {
         finalLocationLat,
         finalLocationLng,
         JSON.stringify(finalImageUrls),
+        req.body.availability, req.body.trading_for, req.body.location_label,
       ]
     );
 
@@ -482,7 +502,7 @@ exports.createListing = async (req, res, next) => {
 
     const fetchParams = hasLocation ? [listingId, refLat, refLng] : [listingId];
 
-    const { rows: listingRows } = await pool.query(
+    const { rows: listingRows } = await client.query(
       `
       SELECT
         l.*,
@@ -508,53 +528,58 @@ exports.createListing = async (req, res, next) => {
       listing.distance = roundDistance(listing.distance);
     }
 
-    /* ---------------------------
-       Real-time emit
-    ---------------------------- */
-    // req.app.get('io')?.emit('listing:new', listing);
-
-    /* ---------------------------
-       Async notification fan-out
-    ---------------------------- */
-    setImmediate(async () => {
-      try {
-        const { rows: users } = await pool.query(
-          `
-          SELECT id FROM users
-          WHERE neighborhood = (
-            SELECT u.neighborhood FROM users u
-            LEFT JOIN user_privacy_settings p ON p.user_id = u.id
-            WHERE u.id = $1 AND COALESCE(p.show_location, true)
-          )
-          AND id <> $1
-          LIMIT 10
-          `,
-          [req.user.id]
-        );
-
-        for (const u of users) {
-          await createNotification(
-            u.id,
-            'listing',
-            'New listing in your area',
-            title,
-            listingId
-          );
-        }
-      } catch (err) {
-        console.error('Notification error:', err);
-      }
-    });
-
+    await notifyMatches(client, listingId, usePostgis);
+    await client.query('COMMIT');
     res.status(201).json({
       success: true,
       message: 'Listing created successfully',
       data: listing,
     });
   } catch (error) {
+    if (client) await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client?.release();
   }
 };
+
+// Use the same row lock as acceptance, then check history in a fresh snapshot.
+async function changeOwnedListing(req, res, sql, params, deleting = false) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      'SELECT status FROM listings WHERE id=$1 AND user_id=$2 FOR UPDATE',
+      [req.params.id, req.user.id]
+    );
+    if (!rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: 'Listing not found or unauthorized' });
+    }
+    const history = deleting
+      ? 'SELECT 1 FROM trades WHERE listing_id=$1 UNION ALL SELECT 1 FROM conversations WHERE listing_id=$1 LIMIT 1'
+      : "SELECT 1 FROM trades WHERE listing_id=$1 AND status='accepted' LIMIT 1";
+    if (rows[0].status === 'completed' || (await client.query(history, [req.params.id])).rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ message: deleting
+        ? 'Listing history must be preserved. Pause an active listing instead.'
+        : 'Reserved and completed listings cannot be changed.' });
+    }
+    const result = await client.query(sql, params);
+    await client.query('COMMIT');
+    if (deleting) return res.json({ success: true, message: 'Listing deleted successfully' });
+    const listing = result.rows[0];
+    delete listing.location_geog;
+    delete listing.location_lat;
+    delete listing.location_lng;
+    res.json({ success: true, data: listing });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 /**
  * DELETE /listings/:id
@@ -563,26 +588,15 @@ exports.deleteListing = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    const { rowCount } = await pool.query(
-      `DELETE FROM listings WHERE id = $1 AND user_id = $2`,
-      [id, req.user.id]
-    );
-
-    if (!rowCount) {
-      return res.status(404).json({
-        success: false,
-        message: 'Listing not found or unauthorized',
-      });
-    }
-
-    res.json({ success: true, message: 'Listing deleted successfully' });
+    await changeOwnedListing(req, res,
+      'DELETE FROM listings WHERE id=$1 AND user_id=$2', [id, req.user.id], true);
   } catch (error) {
     next(error);
   }
 };
 
 /**
- * PATCH /listings/:id
+ * PUT /listings/:id
  */
 exports.updateListing = async (req, res, next) => {
   try {
@@ -593,7 +607,7 @@ exports.updateListing = async (req, res, next) => {
     const params = [];
     let idx = 1;
 
-    ['title', 'description', 'status'].forEach((field) => {
+    ['title', 'description', 'status', 'availability', 'trading_for', 'location_label'].forEach((field) => {
       if (req.body[field] !== undefined) {
         fields.push(`${field} = $${idx++}`);
         params.push(req.body[field]);
@@ -621,9 +635,12 @@ exports.updateListing = async (req, res, next) => {
         .json({ success: false, message: 'No fields to update' });
     }
 
+    if (req.body.status === 'active') {
+      fields.push("expires_at = NOW() + INTERVAL '30 days'");
+    }
     params.push(id, userId);
 
-    const { rowCount, rows } = await pool.query(
+    await changeOwnedListing(req, res,
       `
       UPDATE listings
       SET ${fields.join(', ')}, updated_at = NOW()
@@ -633,17 +650,6 @@ exports.updateListing = async (req, res, next) => {
       params
     );
 
-    if (!rowCount) {
-      return res.status(404).json({
-        success: false,
-        message: 'Listing not found or unauthorized',
-      });
-    }
-
-    delete rows[0].location_geog;
-    delete rows[0].location_lat;
-    delete rows[0].location_lng;
-    res.json({ success: true, data: rows[0] });
   } catch (error) {
     next(error);
   }

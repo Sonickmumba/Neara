@@ -18,12 +18,12 @@ export function ListingsFeed({ listings }) {
           className="bg-white rounded-xl border border-gray-200 p-4 hover:shadow-md transition-shadow cursor-pointer relative"
         >
           <div className="absolute top-3 right-3 z-10">
-            <FavoriteButton listingId={listing.id} />
+            <FavoriteButton listingId={listing.id} initialIsFavorited={listing.is_favorited} />
           </div>
 
-          <div
-            onClick={() => navigate(`listing-details/${listing.id}`)}
-            className="pr-8"
+          <button
+            onClick={() => navigate(`/homeFeed/listing-details/${listing.id}`, { state: { fromListings: true } })}
+            className="w-full pr-8 text-left break-words"
           >
             <div className="flex items-start justify-between mb-3">
               <div className="flex items-center gap-2 flex-wrap">
@@ -92,7 +92,7 @@ export function ListingsFeed({ listings }) {
                 <span className="text-sm">{listing.responses_count}</span>
               </div>
             </div>
-          </div>
+          </button>
         </div>
       ))}
     </>

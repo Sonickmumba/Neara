@@ -97,6 +97,7 @@ export function UserSettingsScreen() {
     messages: true,
     trades: true,
     reviews: true,
+    listings: true,
     community: false,
     ...safeParse(localStorage.getItem(NOTIFICATION_PREFS_KEY + currentUser?.id), {}),
   }));
@@ -710,6 +711,11 @@ export function UserSettingsScreen() {
                   </div>
                 </div>
 
+                <div className="px-6 py-4 flex items-center justify-between gap-3">
+                  <span className="font-medium text-gray-900">In-app alerts for new neighborhood listings</span>
+                  <Toggle checked={notifications.listings}
+                    onChange={listings => setNotifications(prev => ({ ...prev, listings }))} />
+                </div>
                 <div className="px-6 py-4">
                   <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center gap-3">

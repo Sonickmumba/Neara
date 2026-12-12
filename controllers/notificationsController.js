@@ -59,7 +59,7 @@ exports.getUserNotifications = async (req, res, next) => {
     params.push(limit + 1);
 
     const query = `
-      SELECT *
+      SELECT *, created_at::text AS cursor_time
       FROM notifications
       ${whereClause}
       ORDER BY created_at DESC, id DESC
@@ -71,6 +71,10 @@ exports.getUserNotifications = async (req, res, next) => {
     const hasMore = rawRows.length > limit;
     const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
 
+    const nextCursor = hasMore
+      ? { before: rows.at(-1).cursor_time, beforeId: rows.at(-1).id }
+      : null;
+    for (const row of rows) delete row.cursor_time;
     const notifications = rows.map((notif) => ({
       ...notif,
       timeAgo: timeAgo(notif.created_at),
@@ -81,12 +85,6 @@ exports.getUserNotifications = async (req, res, next) => {
       [userId]
     );
 
-    const nextCursor = notifications.length
-      ? {
-          before: notifications[notifications.length - 1].created_at,
-          beforeId: notifications[notifications.length - 1].id,
-        }
-      : null;
 
     res.json({
       success: true,

@@ -6,7 +6,7 @@ const { Pool } = require('pg');
 const express = require('express');
 
 // Opt in to a local database with PostGIS. No live provider calls or real user data.
-test('Phase 1 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
+test('Phase 1 and 2 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
   require('dotenv').config({ quiet: true });
   const host = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).hostname : process.env.DB_HOST || 'localhost';
@@ -27,6 +27,8 @@ test('Phase 1 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async 
   assert.ok((await pool.query("SELECT 1 FROM pg_extension WHERE extname='postgis'")).rowCount);
   await pool.query(readFileSync('db/schema.sql', 'utf8'));
   await pool.query(readFileSync('db/migration_phase1.sql', 'utf8'));
+
+  await pool.query(readFileSync('db/migration_phase2.sql', 'utf8'));
 
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
@@ -64,7 +66,7 @@ test('Phase 1 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async 
   });
   for (const [name, file] of Object.entries({
     auth: 'auth', listings: 'listing', users: 'user', trades: 'trade', reviews: 'review',
-    conversations: 'conversation', favorites: 'favorite', activity: 'activity',
+    conversations: 'conversation', favorites: 'favorite', activity: 'activity', notifications: 'notification',
   })) app.use('/api/' + name, require('../routes/' + file + 'Routes'));
   const server = app.listen(0, '127.0.0.1');
   await require('node:events').once(server, 'listening');
@@ -165,6 +167,11 @@ test('Phase 1 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async 
     assert.equal((await update(other, 'accepted')).status, 404);
     assert.equal((await update(buyer, 'accepted')).status, 403);
     assert.equal((await update(owner, 'accepted')).status, 200);
+    await pool.query('UPDATE listings SET expires_at=NOW() WHERE id=$1', [listing]);
+    assert.equal((await request(owner, 'listings/' + listing)).data.status, 'reserved');
+    assert.equal((await request(owner, 'listings/' + listing, { status: 'cancelled' }, 'PUT')).status, 409);
+    assert.equal((await request(owner, 'listings/' + listing, undefined, 'DELETE')).status, 409);
+    assert.equal((await request(buyer, 'conversations', { listingId: listing, participantId: owner })).data.id, chat);
     assert.equal((await update(owner, 'completed')).data.status, 'accepted');
     assert.equal((await update(owner, 'completed')).status, 409);
     const results = await Promise.all([1,2].map(() => update(buyer, 'completed')));
@@ -172,6 +179,81 @@ test('Phase 1 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async 
     const counts = await pool.query('SELECT completed_trades FROM users WHERE id IN ($1,$2)', [buyer,owner]);
     assert.deepEqual(counts.rows.map(row => row.completed_trades), [1,1]);
     assert.equal((await request(buyer, 'reviews', { tradeId: id, revieweeId: owner, rating: 5 })).status, 201);
+  });
+
+  await t.test('stable filtered cursor pages with tied microsecond timestamps', async () => {
+    await pool.query(`INSERT INTO listings (id,user_id,type,category,title,description,created_at)
+      SELECT gen_random_uuid()::text,$1,'need','skills','Book ' || i,'English lessons',
+      '2025-01-02 00:00:00.123456'::timestamp FROM generate_series(1,23) i`, [buyer]);
+    const url = 'listings?category=skills&type=need&search=english';
+    const page = await request(other, url);
+    assert.equal(page.count, 20);
+    const more = await request(other, url + '&' + new URLSearchParams(page.nextCursor));
+    assert.equal(more.nextCursor, null);
+    assert.equal(new Set([...page.data,...more.data].map(row => row.id)).size, 23);
+    assert.equal((await request(other, 'listings?search=%25')).count, 0);
+    assert.equal((await request(other, 'listings?before=invalid')).status, 400);
+    assert.equal((await request(other, 'listings?category=bad')).status, 400);
+  });
+
+  await t.test('saved alerts overlap, respect location privacy, and ignore the old ten-user cap', async () => {
+    const saved = 'listings/saved-searches';
+    const filter = { search: 'bike', type: 'offer', radius: 5 };
+    const first = await request(buyer, saved, filter);
+    assert.equal(first.status, 201);
+    assert.equal((await request(buyer, saved, filter)).status, 409);
+    assert.equal((await request(buyer, saved, { category: 'goods', radius: 1 })).status, 201);
+    assert.equal((await request(buyer, saved)).data.length, 2);
+    assert.equal((await request(other, saved + '/' + first.data.id, undefined, 'DELETE')).status, 404);
+    const payload = { type: 'offer', category: 'goods', title: 'Bike for sale',
+      description: 'Comfortable and fast', availability: 'Saturday', trading_for: 'Desk',
+      location_label: 'Library plaza', image_urls: [] };
+    const hidden = await request(owner, 'listings', payload);
+    assert.equal(hidden.status, 201);
+    assert.equal((await request(other, 'listings?search=plaza')).count, 0);
+    const alerts = id => pool.query('SELECT * FROM notifications WHERE reference_id=$1', [id]);
+    assert.equal((await alerts(hidden.data.id)).rowCount, 0);
+    const prefs = await request(owner, 'users/settings', { notifications: { listings: false } }, 'PATCH');
+    assert.equal(prefs.status, 200);
+    await pool.query(`INSERT INTO users(id,name,email,password_hash,neighborhood)
+      SELECT gen_random_uuid()::text,'Tester',i || '@example.org','test','Test area'
+      FROM generate_series(1,12) i`);
+    const post = await request(other, 'listings', payload);
+    assert.equal(post.status, 201);
+    const rows = (await alerts(post.data.id)).rows;
+    assert.ok(rows.length > 10);
+    assert.equal(rows.filter(n => n.user_id === buyer).length, 1);
+    assert.equal(rows.find(n => n.user_id === buyer).title, 'Saved search match');
+    assert.ok(rows.every(n => ![owner,other].includes(n.user_id)));
+    assert.equal((await request(buyer, saved + '/' + first.data.id, undefined, 'DELETE')).status, 200);
+    const path = 'listings/' + post.data.id;
+    const edit = (id, changes) => request(id, path, changes, 'PUT');
+    assert.equal((await edit(buyer, { availability: 'Sunday' })).status, 404);
+    assert.equal((await edit(other, { availability: 'Sunday' })).data.availability, 'Sunday');
+    assert.equal((await edit(other, { status: 'cancelled' })).data.status, 'cancelled');
+    assert.equal((await request(buyer, 'listings?search=plaza')).count, 0);
+    const contact = { listingId: post.data.id, participantId: other };
+    assert.equal((await request(buyer, 'conversations', contact)).status, 409);
+    await edit(other, { status: 'active' });
+    assert.equal((await request(buyer, 'conversations', contact)).status, 201);
+    await pool.query('UPDATE listings SET expires_at=NOW() WHERE id=$1', [post.data.id]);
+    assert.equal((await request(buyer, path)).data.status, 'expired');
+    assert.equal((await request(buyer, 'listings?search=plaza')).count, 0);
+    assert.equal((await edit(other, { status: 'active' })).status, 200);
+    assert.equal((await request(buyer, 'listings?search=plaza')).count, 1);
+  });
+
+  await t.test('notification cursors keep timestamp precision and reads are idempotent', async () => {
+    await pool.query(`INSERT INTO notifications(id,user_id,type,title,description,created_at)
+      SELECT gen_random_uuid()::text,$1,'listing','Notice','Detail','2099-01-01 00:00:00.123456'
+      FROM generate_series(1,4)`, [buyer]);
+    const url = 'notifications?limit=2';
+    const page = await request(buyer, url);
+    const more = await request(buyer, url + '&' + new URLSearchParams(page.nextCursor));
+    assert.equal(more.data.filter(n => n.title === 'Notice').length, 2);
+    const read = 'notifications/' + page.data[0].id + '/read';
+    for (let i=0; i<2; i++) await request(buyer, read, {}, 'PATCH');
+    assert.equal((await request(buyer, url)).unreadCount, page.unreadCount - 1);
   });
 
   await t.test('private upload is bound to the sender, conversation and a single message', async () => {

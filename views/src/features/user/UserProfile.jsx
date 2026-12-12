@@ -75,6 +75,7 @@ export function UserProfileScreen() {
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState(null);
   const [badges, setBadges] = useState([]);
+  const [visibleCount, setVisibleCount] = useState(12);
   const [listings, setListings] = useState([]);
   const [reviews, setReviews] = useState([]);
 
@@ -105,7 +106,7 @@ export function UserProfileScreen() {
       setBadges(Array.isArray(badgesRes.data?.data) ? badgesRes.data.data : []);
       setListings(
         Array.isArray(listingsRes.data?.data)
-          ? listingsRes.data.data.slice(0, 12)
+          ? listingsRes.data.data
           : []
       );
       setReviews(
@@ -304,11 +305,11 @@ export function UserProfileScreen() {
             )}
           </div>
           <div className="space-y-3">
-            {listings.map((listing) => (
+            {listings.slice(0, visibleCount).map((listing) => (
               <button
                 key={listing.id}
                 onClick={() =>
-                  navigate(`/homeFeed/listing-details/${listing.id}`)
+                  navigate(`/homeFeed/listing-details/${listing.id}`, { state: { fromListings: true } })
                 }
                 className="w-full border border-gray-200 rounded-lg p-4 hover:shadow-md transition-shadow text-left"
               >
@@ -329,7 +330,7 @@ export function UserProfileScreen() {
                         : 'bg-gray-100 text-gray-700'
                     }`}
                   >
-                    {listing.status}
+                    {listing.status === 'cancelled' ? 'paused' : listing.status}
                   </span>
                   <span className="px-2 py-1 rounded-full text-xs bg-gray-100 text-gray-700">
                     {listing.category}
@@ -342,6 +343,8 @@ export function UserProfileScreen() {
                 </div>
               </button>
             ))}
+            {listings.length > visibleCount && <button className="py-3 text-blue-700"
+              onClick={() => setVisibleCount(n => n + 12)}>Show more listings</button>}
             {listings.length === 0 && (
               <div className="text-sm text-gray-600">No listings yet.</div>
             )}

@@ -105,7 +105,7 @@ exports.getUserActivityStats = async (req, res, next) => {
     const activeListings = await pool.query(
       `
       SELECT COUNT(*)::int AS count
-      FROM listings
+      FROM ${publicListingsSql()} l
       WHERE user_id = $1 AND status = 'active'
       `,
       [userId]

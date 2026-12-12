@@ -10,7 +10,7 @@ exports.createTrade = async (req, res, next) => {
     await client.query('BEGIN');
     // Serialize proposals and acceptance on the listing, including concurrent requests.
     const { rows } = await client.query(
-      "SELECT user_id FROM listings WHERE id = $1 AND status = 'active' FOR UPDATE",
+      "SELECT user_id FROM listings WHERE id = $1 AND status = 'active' AND expires_at > NOW() FOR UPDATE",
       [listingId]
     );
     const ownerId = rows[0]?.user_id;
@@ -148,7 +148,7 @@ exports.updateTradeStatus = async (req, res, next) => {
       await client.query('BEGIN');
 
       const tradeResult = await client.query(
-        `SELECT t.*, l.status AS listing_status FROM trades t
+        `SELECT t.*, l.expires_at <= NOW() AS expired, l.status AS listing_status FROM trades t
          JOIN listings l ON l.id = t.listing_id AND l.user_id = t.owner_id
          WHERE t.id = $1 AND (t.requester_id = $2 OR t.owner_id = $2)
          FOR UPDATE OF l, t`,
@@ -180,7 +180,8 @@ exports.updateTradeStatus = async (req, res, next) => {
         });
       }
 
-      if (status !== 'cancelled' && trade.listing_status !== 'active') {
+      if ((status === 'accepted' && trade.expired) ||
+          (status !== 'cancelled' && trade.listing_status !== 'active')) {
         await client.query('ROLLBACK');
         return res.status(409).json({ success: false, message: 'Listing unavailable' });
       }
