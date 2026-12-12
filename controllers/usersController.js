@@ -71,6 +71,7 @@ const mapNotificationRow = (row) => ({
   messages: row?.new_messages ?? DEFAULT_NOTIFICATION_SETTINGS.messages,
   trades: row?.trade_updates ?? DEFAULT_NOTIFICATION_SETTINGS.trades,
   reviews: row?.review_alerts ?? DEFAULT_NOTIFICATION_SETTINGS.reviews,
+  matches: row?.match_alerts ?? false,
   listings: row?.new_listings ?? true,
   community: row?.community_updates ?? DEFAULT_NOTIFICATION_SETTINGS.community,
 });
@@ -153,7 +154,7 @@ exports.getUserSettings = async (req, res, next) => {
           new_messages,
           trade_updates,
           review_alerts,
-          new_listings, community_updates
+          match_alerts, new_listings, community_updates
         FROM notification_settings
         WHERE user_id = $1
         `,
@@ -213,6 +214,7 @@ exports.updateUserSettings = async (req, res, next) => {
           new_messages = COALESCE($5, new_messages),
           trade_updates = COALESCE($6, trade_updates),
           review_alerts = COALESCE($7, review_alerts),
+          match_alerts = COALESCE($10, match_alerts),
           new_listings = COALESCE($9, new_listings),
           community_updates = COALESCE($8, community_updates),
           updated_at = NOW()
@@ -228,6 +230,7 @@ exports.updateUserSettings = async (req, res, next) => {
           notifications.reviews,
           notifications.community,
           notifications.listings,
+          notifications.matches,
         ]
       );
     }
@@ -264,7 +267,7 @@ exports.updateUserSettings = async (req, res, next) => {
           new_messages,
           trade_updates,
           review_alerts,
-          new_listings, community_updates
+          match_alerts, new_listings, community_updates
         FROM notification_settings
         WHERE user_id = $1
         `,

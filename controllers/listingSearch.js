@@ -1,3 +1,4 @@
+const { matchesListing, availableListing } = require('../utils/listingMatches');
 const { blockedSql } = require('../utils/communitySafety');
 const pool = require('../config/database');
 const { generateId, toFiniteNumberOrNull } = require('../utils/helpers');
@@ -27,7 +28,12 @@ async function notifyMatches(client, id, usePostgis) {
       SELECT l.*, u.name, u.neighborhood FROM ${publicListingsSql(usePostgis)} l
       JOIN users u ON u.id = l.user_id WHERE l.id = $1
     ), recipients AS (
-      SELECT s.user_id, true AS matched
+      SELECT own.user_id, 2 AS priority
+      FROM item l JOIN listings own ON ${matchesListing('l', 'own')}
+      JOIN notification_settings prefs ON prefs.user_id=own.user_id AND prefs.match_alerts
+      WHERE ${availableListing('own')}
+      UNION ALL
+      SELECT s.user_id, 1
       FROM item l
       JOIN users u ON u.id = l.user_id
       JOIN saved_searches s ON s.user_id <> l.user_id
@@ -38,7 +44,7 @@ async function notifyMatches(client, id, usePostgis) {
         AND (s.radius = 0 OR (l.location_lat IS NOT NULL AND l.location_lng IS NOT NULL
           AND viewer.location_lat IS NOT NULL AND viewer.location_lng IS NOT NULL AND ${within}))
       UNION ALL
-      SELECT viewer.id, false FROM item l
+      SELECT viewer.id, 0 FROM item l
       JOIN users viewer ON lower(trim(viewer.neighborhood)) = lower(trim(l.neighborhood))
       LEFT JOIN notification_settings n ON n.user_id = viewer.id
       WHERE viewer.id <> l.user_id AND l.show_location AND COALESCE(n.new_listings, true)
@@ -46,7 +52,8 @@ async function notifyMatches(client, id, usePostgis) {
     )
     INSERT INTO notifications (id, user_id, type, title, description, reference_id)
     SELECT gen_random_uuid()::text, r.user_id, 'listing',
-      CASE WHEN bool_or(r.matched) THEN 'Saved search match' ELSE 'New listing in your area' END,
+      CASE max(r.priority) WHEN 2 THEN 'New match for your listing'
+        WHEN 1 THEN 'Saved search match' ELSE 'New listing in your area' END,
       l.title, l.id
     FROM recipients r CROSS JOIN item l
     WHERE NOT ${blockedSql('r.user_id', 'l.user_id')}

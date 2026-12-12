@@ -42,6 +42,9 @@ export function ListingsFeed({ listings }) {
               </div>
             </div>
 
+            {listing.recommendation_reason && (
+              <p className="text-xs font-medium text-teal-700 mb-2 line-clamp-2">{listing.recommendation_reason}</p>
+            )}
             <h3 className="mb-2">{listing.title}</h3>
             <p className="text-gray-600 mb-4 line-clamp-2">
               {listing.description}

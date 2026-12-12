@@ -11,6 +11,7 @@
     "start": "node server.js",
     "db:init": "node db/initDb.js",
     "db:migrate:postgis": "node db/migratePostgis.js",
+    "db:migrate:phase4": "node db/runSqlFile.js db/migration_phase4.sql",
     "db:migrate:phase3": "node db/runSqlFile.js db/migration_phase3.sql",
     "db:migrate:phase2": "node db/runSqlFile.js db/migration_phase2.sql",
     "db:migrate:phase1": "node db/runSqlFile.js db/migration_phase1.sql",

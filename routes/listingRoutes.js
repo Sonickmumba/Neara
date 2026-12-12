@@ -10,6 +10,7 @@ const {
 const router = express.Router();
 const { listSearches, saveSearch, removeSearch } = require('../controllers/listingSearch');
 
+router.get('/recommendations', ensureAuth, require('../controllers/recommendationsController').recommendations);
 router.get('/saved-searches', ensureAuth, listSearches);
 router.post('/saved-searches', ensureAuth, saveSearch);
 router.delete('/saved-searches/:id', ensureAuth, removeSearch);

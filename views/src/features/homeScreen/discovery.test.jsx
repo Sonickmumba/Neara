@@ -3,8 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
-import { MemoryRouter } from 'react-router-dom';
-import { HomeSearchResult } from './components/HomeSearchResult';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { FeedInterests } from '../interest/FeedInterests';
+import { Tabs } from './components/Tabs';
+import { HomeSearchResult, ListingMatches } from './components/HomeSearchResult';
 import { ListingManager } from './components/ListingManager';
 import homeFeed, { setActiveTab } from './homeFeedSlice';
 import { fetchHomeFeed } from './homeFeedThunks';
@@ -76,4 +78,65 @@ it('edits structured details without clearing a hidden location', async () => {
   await waitFor(() => expect(refresh).toHaveBeenCalled());
   expect(api.put.mock.lastCall[1].availability).toBe('Saturday');
   expect(api.put.mock.lastCall[1]).not.toHaveProperty('location_label');
+});
+
+it('keeps direct matches ahead of newer recommendations across pages and resets on All', async () => {
+  const store = makeStore();
+  store.dispatch(setActiveTab('forYou'));
+  const nextCursor = { ...cursor, beforeRank: 100, asOf: cursor.before };
+  api.get.mockResolvedValueOnce({ data: {
+    data: [{ ...item, recommendation_rank: 100, created_at: '2025-01-01' }], nextCursor,
+  } });
+  await store.dispatch(fetchHomeFeed());
+  expect(store.getState().homeFeed.nextCursor).toEqual(nextCursor);
+  api.get.mockResolvedValueOnce({ data: { data: [
+    { ...item, id: '2', recommendation_rank: 30, created_at: '2025-12-01' },
+  ] } });
+  await store.dispatch(fetchHomeFeed({ cursor: nextCursor }));
+  expect(api.get.mock.lastCall[0]).toBe('/api/listings/recommendations');
+  expect(api.get.mock.lastCall[1].params).toMatchObject(nextCursor);
+  expect(store.getState().homeFeed.ids).toEqual(['1','2']);
+  store.dispatch(setActiveTab('all'));
+  expect(store.getState().homeFeed.ids).toEqual([]);
+  api.get.mockResolvedValueOnce({ data: { data: [] } });
+  await store.dispatch(fetchHomeFeed());
+  expect(api.get.mock.lastCall[0]).toBe('/api/listings');
+});
+
+it('offers personalized discovery only when signed in', () => {
+  const onTabChange = vi.fn();
+  const { rerender } = render(<Tabs activeTab="all" onTabChange={onTabChange} />);
+  expect(screen.queryByText('For You')).not.toBeInTheDocument();
+  rerender(<Tabs signedIn activeTab="all" onTabChange={onTabChange} />);
+  fireEvent.click(screen.getByText('For You'));
+  expect(onTabChange).toHaveBeenCalledWith('forYou');
+});
+
+it('updates account interests and invalidates the personalized feed', async () => {
+  const store = makeStore();
+  store.dispatch(setActiveTab('forYou'));
+  api.get.mockResolvedValueOnce({ data: { data: [item] } });
+  await store.dispatch(fetchHomeFeed());
+  api.get.mockResolvedValueOnce({ data: { data: [
+    { id: 'tech', name: 'Tech', selected: true },
+    { id: 'food', name: 'Food', selected: false },
+  ] } });
+  api.put.mockResolvedValueOnce({ data: { data: [{ id: 'food' }] } });
+  render(<Provider store={store}><MemoryRouter><FeedInterests /></MemoryRouter></Provider>);
+  fireEvent.click(await screen.findByLabelText('Tech'));
+  fireEvent.click(screen.getByLabelText('Food'));
+  fireEvent.click(screen.getByText('Save interests'));
+  await waitFor(() => expect(store.getState().homeFeed.status).toBe('idle'));
+  expect(store.getState().homeFeed.activeTab).toBe('forYou');
+  expect(api.put).toHaveBeenCalledWith('/api/users/interests', { interests: ['food'] });
+});
+
+it('scopes matches to the selected listing and shows the reason', async () => {
+  api.get.mockResolvedValueOnce({ data: { data: [{ ...item, recommendation_reason: 'Matches: Guitar wanted' }] } });
+  render(<Provider store={makeStore()}><MemoryRouter initialEntries={['/homeFeed/matches/abc']}>
+    <Routes><Route path="/homeFeed/matches/:listingId" element={<ListingMatches />} /></Routes>
+  </MemoryRouter></Provider>);
+  await screen.findByText('Matches: Guitar wanted');
+  expect(api.get.mock.calls[0][0]).toBe('/api/listings/recommendations');
+  expect(api.get.mock.calls[0][1].params.listingId).toBe('abc');
 });

@@ -403,6 +403,14 @@ export function ListingDetails() {
           </button>
         </div>
 
+        {currentUser?.id === listing.user_id && listing.status === 'active' && (
+          <button className="flex items-center justify-between gap-3 p-5 w-full bg-white border-b text-blue-700 font-medium"
+            onClick={() => navigate('/homeFeed/matches/' + listing.id, { state: { title: listing.title } })}>
+            {listing.type === 'offer' ? 'View matching needs' : 'View matching offers'}
+            <ChevronRight size={18} />
+          </button>
+        )}
+
         {/* Similar Listings */}
         <div className="p-6">
           <h3 className="mb-4">Similar Listings</h3>

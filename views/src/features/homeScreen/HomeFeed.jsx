@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, ArrowDown } from 'lucide-react';
+import { Loader2, ArrowDown, SlidersHorizontal } from 'lucide-react';
 
 import { fetchHomeFeed } from './homeFeedThunks';
 import {
@@ -112,9 +112,18 @@ export function HomeFeed() {
         setShowActivity={setShowActivity}
       />
       <Tabs
+        signedIn={!!userId}
         activeTab={activeTab}
         onTabChange={(tab) => dispatch(setActiveTab(tab))}
       />
+
+      {activeTab === 'forYou' && (
+        <div className="flex justify-end px-4 pt-3">
+          <button onClick={() => navigate('interests')} className="flex gap-2 items-center text-sm font-medium text-blue-700 py-1">
+            <SlidersHorizontal size={16} /> Edit interests
+          </button>
+        </div>
+      )}
 
       {/* Pull-to-refresh indicator — visible during pull gesture and while refreshing */}
       {(pullDistance > 0 || isRefreshing) && (

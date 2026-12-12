@@ -304,6 +304,7 @@ const validateUpdateUserSettings = [
     .optional()
     .isBoolean()
     .withMessage('notifications.reviews must be boolean'),
+  body('notifications.matches').optional().isBoolean(),
   body('notifications.listings').optional().isBoolean(),
   body('notifications.community')
     .optional()
