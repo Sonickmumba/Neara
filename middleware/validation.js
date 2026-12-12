@@ -75,7 +75,14 @@ const validateVerifyEmail = [
 /**
  * LISTING VALIDATIONS
  */
+const listingDetails = () => [
+  body('availability').optional().isString().trim().isLength({ max: 200 }),
+  body('trading_for').optional().isString().trim().isLength({ max: 300 }),
+  body('location_label').optional().isString().trim().isLength({ max: 150 }),
+];
+
 const validateCreateListing = [
+  ...listingDetails(),
   body('type')
     .trim()
     .notEmpty()
@@ -116,7 +123,7 @@ const validateCreateListing = [
     .custom((value) => {
       if (!value) return true; // Allow empty
       try {
-        const urls = JSON.parse(value);
+        const urls = Array.isArray(value) ? value : JSON.parse(value);
         if (!Array.isArray(urls)) return false;
         // Validate each URL is a proper HTTP/HTTPS URL
         return urls.every(
@@ -139,6 +146,7 @@ const validateCreateListing = [
 ];
 
 const validateUpdateListing = [
+  ...listingDetails(),
   param('id').isUUID().withMessage('Invalid listing ID'),
   body('title')
     .optional()
@@ -296,6 +304,7 @@ const validateUpdateUserSettings = [
     .optional()
     .isBoolean()
     .withMessage('notifications.reviews must be boolean'),
+  body('notifications.listings').optional().isBoolean(),
   body('notifications.community')
     .optional()
     .isBoolean()

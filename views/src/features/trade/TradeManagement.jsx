@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useSelector } from 'react-redux';
+import { resetFeed } from '../homeScreen/homeFeedSlice';
+import { useDispatch, useSelector } from 'react-redux';
 import {
   ArrowLeft,
   MessageCircle,
@@ -54,6 +55,7 @@ function formatTime(dateLike) {
 }
 
 export function TradeManagementScreen() {
+  const dispatch = useDispatch();
   const navigate = useNavigate();
   const location = useLocation();
   const { tradeId } = useParams();
@@ -128,6 +130,7 @@ export function TradeManagementScreen() {
       const res = await apiClient.patch(`/api/trades/${trade.id}/status`, {
         status: nextStatus,
       });
+      dispatch(resetFeed());
       const updatedTrade = res.data?.data;
       if (updatedTrade) {
         setTrade((prev) => ({ ...prev, ...updatedTrade }));

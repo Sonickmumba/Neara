@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import apiClient from '../services/api';
-import { addListing } from '../features/homeScreen/homeFeedSlice';
+import { addListing, setActiveTab } from '../features/homeScreen/homeFeedSlice';
 
 const CATEGORIES = [
   {
@@ -101,20 +101,10 @@ export function CreateListing({ navigate }) {
         category: formData.category,
         title: formData.title.trim(),
         description: formData.description.trim(),
-        // For now, include additional fields in description
-        // TODO: Update backend to handle these fields separately
+        location_label: formData.location.trim(),
+        availability: formData.availability.trim(),
+        trading_for: formData.tradingFor.trim(),
       };
-
-      // Add location if provided
-      if (formData.location.trim()) {
-        payload.description += `\n\nLocation: ${formData.location.trim()}`;
-      }
-      if (formData.availability.trim()) {
-        payload.description += `\n\nAvailability: ${formData.availability.trim()}`;
-      }
-      if (formData.tradingFor.trim()) {
-        payload.description += `\n\nLooking for: ${formData.tradingFor.trim()}`;
-      }
 
       // Include uploaded image URLs
       if (formData.images.length > 0) {
@@ -125,6 +115,7 @@ export function CreateListing({ navigate }) {
       const newListing = response.data?.data;
 
       if (newListing) {
+        dispatch(setActiveTab('all'));
         dispatch(addListing(newListing));
       }
 
@@ -512,7 +503,7 @@ export function CreateListing({ navigate }) {
               <input
                 type="text"
                 id="location"
-                value={formData.location}
+                maxLength={150} value={formData.location}
                 onChange={(e) =>
                   setFormData({ ...formData, location: e.target.value })
                 }
@@ -532,7 +523,7 @@ export function CreateListing({ navigate }) {
               <input
                 type="text"
                 id="availability"
-                value={formData.availability}
+                maxLength={200} value={formData.availability}
                 onChange={(e) =>
                   setFormData({ ...formData, availability: e.target.value })
                 }
@@ -553,7 +544,7 @@ export function CreateListing({ navigate }) {
             <input
               type="text"
               id="tradingFor"
-              value={formData.tradingFor}
+              maxLength={300} value={formData.tradingFor}
               onChange={(e) =>
                 setFormData({ ...formData, tradingFor: e.target.value })
               }

@@ -8,6 +8,11 @@ const {
 } = require('../middleware/validation');
 
 const router = express.Router();
+const { listSearches, saveSearch, removeSearch } = require('../controllers/listingSearch');
+
+router.get('/saved-searches', ensureAuth, listSearches);
+router.post('/saved-searches', ensureAuth, saveSearch);
+router.delete('/saved-searches/:id', ensureAuth, removeSearch);
 
 // GET /api/listings - Get all listings (with filters)
 router.get('/', listingsController.getAllListings);

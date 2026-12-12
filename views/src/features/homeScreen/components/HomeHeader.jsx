@@ -59,7 +59,7 @@ export function HomeHeader({
             <Search className="w-5 h-5" />
             <span>Search listings...</span>
           </button>
-          <button className="p-3 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors">
+          <button title="Filter listings" onClick={() => navigate('search?filters=1')} className="p-3 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors">
             <SlidersHorizontal className="w-5 h-5 text-gray-600" />
           </button>
         </div>

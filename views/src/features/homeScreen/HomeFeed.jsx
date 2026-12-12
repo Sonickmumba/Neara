@@ -15,7 +15,7 @@ import { usePullToRefresh, THRESHOLD } from '../../hooks/usePullToRefresh';
 import { HomeHeader } from './components/HomeHeader';
 import { QuickActions } from './components/QuickActions';
 import { Tabs } from './components/Tabs';
-import { ListingsFeed } from './components/ListingsFeed';
+import { ListingPages } from './components/ListingPages';
 import { RecentActivity } from '../../components/RecentActivity';
 import { NotificationsPanel } from '../../components/NotificationsPanel';
 import apiClient from '../../services/api';
@@ -24,6 +24,9 @@ export function HomeFeed() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
+  const userId = useSelector(state => state.auth.user?.id);
+  const { nextCursor, error } = useSelector(state => state.homeFeed);
+  const load = useCallback(cursor => dispatch(fetchHomeFeed({ cursor })), [dispatch]);
   const listings = useSelector(selectFilteredListings);
   const status = useSelector(selectFeedStatus);
   const activeTab = useSelector(selectActiveTab);
@@ -74,6 +77,7 @@ export function HomeFeed() {
   }, [updateUnreadCount]);
 
   useEffect(() => {
+    if (!userId) return;
     fetchUnreadCount();
 
     const intervalId = window.setInterval(fetchUnreadCount, 30000);
@@ -90,14 +94,14 @@ export function HomeFeed() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [fetchUnreadCount]);
+  }, [fetchUnreadCount, userId]);
 
   return (
     <div className="min-h-screen bg-gray-50 pb-20">
       <HomeHeader
         navigate={navigate}
         showNotifications={showNotifications}
-        setShowNotifications={setShowNotifications}
+        setShowNotifications={userId ? setShowNotifications : () => navigate('/loginSignup')}
         hasUnreadNotifications={unreadCount > 0}
         unreadCount={unreadCount}
         badgePulseNonce={badgePulseNonce}
@@ -152,30 +156,12 @@ export function HomeFeed() {
           />
         </div>
       )}
-      <div className="px-4 py-4 space-y-4">
-        <ListingsFeed listings={listings} />
-      </div>
+      <ListingPages listings={listings} cursor={nextCursor} load={load}
+        loading={status === 'idle' || status === 'loading'} error={error} />
       <NotificationsPanel
         isOpen={showNotifications}
         onClose={() => setShowNotifications(false)}
         onUnreadCountChange={updateUnreadCount}
-        onNotificationClick={(notification) => {
-          setShowNotifications(false);
-          const refId = notification.referenceId || notification.reference_id;
-
-          if (notification.type === 'message') {
-            if (!refId) return;
-            navigate(`chat-conversation/${refId}`, {
-              state: { fromNotification: true },
-            });
-          } else if (notification.type === 'trade') {
-            if (!refId) return;
-            navigate(`trade-management/${refId}`);
-          } else if (notification.type === 'listing') {
-            if (!refId) return;
-            navigate(`listing-details/${refId}`);
-          }
-        }}
       />
     </div>
   );

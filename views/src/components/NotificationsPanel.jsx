@@ -1,6 +1,7 @@
 import { Bell, MessageSquare, Package, Star, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useNavigate } from 'react-router-dom';
 import apiClient from '../services/api';
 
 const PAGE_SIZE = 25;
@@ -42,12 +43,17 @@ const groupNotificationsByDate = (notifications) => {
   return Array.from(groups.values()).sort((a, b) => a.order - b.order);
 };
 
+export function NotificationsPage() {
+  const navigate = useNavigate();
+  return <NotificationsPanel isOpen onClose={() => navigate('/homeFeed')} />;
+}
+
 export function NotificationsPanel({
   isOpen,
   onClose,
-  onNotificationClick,
   onUnreadCountChange,
 }) {
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState([]);
   const [status, setStatus] = useState('idle');
   const [error, setError] = useState(null);
@@ -124,10 +130,10 @@ export function NotificationsPanel({
   }, [isOpen, fetchNotifications]);
 
   useEffect(() => {
-    if (typeof onUnreadCountChange === 'function') {
+    if (isOpen && status === 'succeeded' && typeof onUnreadCountChange === 'function') {
       onUnreadCountChange(unreadCount);
     }
-  }, [unreadCount, onUnreadCountChange]);
+  }, [isOpen, status, unreadCount, onUnreadCountChange]);
 
   const getIcon = (type) => {
     switch (type) {
@@ -144,41 +150,22 @@ export function NotificationsPanel({
     }
   };
 
-  const markAsRead = async (id) => {
-    let changed = false;
-
-    setNotifications((prev) =>
-      prev.map((notif) => {
-        if (notif.id !== id || notif.is_read) return notif;
-        changed = true;
-        return { ...notif, is_read: true };
-      })
-    );
-
-    if (changed) {
-      setUnreadCount((prev) => Math.max(0, prev - 1));
-    }
-
-    try {
-      await apiClient.patch(`/api/notifications/${id}/read`);
-    } catch (err) {
-      console.error('Failed to mark notification as read:', err);
-      if (changed) {
-        setNotifications((prev) =>
-          prev.map((notif) =>
-            notif.id === id ? { ...notif, is_read: false } : notif
-          )
-        );
-        setUnreadCount((prev) => prev + 1);
+  const handleNotificationClick = async ({ id, is_read, referenceId, type }) => {
+    if (!is_read) {
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
+      setUnreadCount(count => Math.max(0, count - 1));
+      try {
+        await apiClient.patch('/api/notifications/' + id + '/read');
+      } catch {
+        fetchNotifications();
+        return;
       }
     }
-  };
-
-  const handleNotificationClick = async (notification) => {
-    await markAsRead(notification.id);
-    if (onNotificationClick) {
-      onNotificationClick(notification);
-    }
+    const destination = { message: 'chat-conversation', listing: 'listing-details', trade: 'trade-management' }[type];
+    if (type === 'review') navigate('/homeFeed/user-profile');
+    else if (destination && referenceId) navigate('/homeFeed/' + destination + '/' + referenceId, {
+      state: { fromNotification: true },
+    });
   };
 
   const markAllAsRead = async () => {
@@ -200,16 +187,8 @@ export function NotificationsPanel({
 
   const deleteNotification = useCallback(
     async (id, isUnread) => {
-      // Optimistic update
-      setNotifications((prev) => {
-        const existed = prev.some((notif) => notif.id === id);
-
-        if (existed && isUnread) {
-          setUnreadCount((prevUnread) => Math.max(0, prevUnread - 1));
-        }
-
-        return prev.filter((notif) => notif.id !== id);
-      });
+      if (isUnread) setUnreadCount(count => Math.max(0, count - 1));
+      setNotifications(prev => prev.filter(item => item.id !== id));
 
       try {
         await apiClient.delete(`/api/notifications/${id}`);

@@ -22,7 +22,15 @@ function publicListingsSql(usePostgis = false, radiusFilter) {
            CASE WHEN visible THEN source.description
                 ELSE regexp_replace(source.description, E'\\n\\nLocation: [^\\n]*', '', 'g')
            END AS description,
-           source.status, source.image_urls,
+           source.availability, source.trading_for, source.expires_at,
+           CASE WHEN visible THEN source.location_label END AS location_label,
+           CASE
+             WHEN source.status <> 'active' THEN source.status::text
+             WHEN EXISTS (SELECT 1 FROM trades t WHERE t.listing_id = source.id
+                          AND t.status = 'accepted') THEN 'reserved'
+             WHEN source.expires_at <= NOW() THEN 'expired'
+             ELSE 'active'
+           END AS status, source.image_urls,
            source.responses_count, source.favorites_count, source.created_at,
            source.updated_at, visible AS show_location,
            CASE WHEN visible THEN ${lat} END AS location_lat,

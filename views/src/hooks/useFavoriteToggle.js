@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { useSelector } from 'react-redux';
+import { favoriteChanged } from '../features/homeScreen/homeFeedSlice';
+import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import apiClient from '../services/api';
 import { toast } from 'sonner';
 
 export function useFavoriteToggle({
   listingId,
-  initialIsFavorited = false,
+  initialIsFavorited,
   onToggle,
   onError,
 }) {
-  const [isFavorited, setIsFavorited] = useState(initialIsFavorited);
+  const dispatch = useDispatch();
+  const [isFavorited, setIsFavorited] = useState(initialIsFavorited ?? false);
   const [hasChecked, setHasChecked] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -45,14 +47,17 @@ export function useFavoriteToggle({
       }
     }
 
-    if (listingId) {
+    if (!isLoggedIn || typeof initialIsFavorited === 'boolean') {
+      setIsFavorited(isLoggedIn && !!initialIsFavorited);
+      setHasChecked(true);
+    } else if (listingId) {
       fetchStatus();
     }
 
     return () => {
       mounted = false;
     };
-  }, [listingId]);
+  }, [listingId, initialIsFavorited, isLoggedIn]);
 
   /* 🔁 Toggle favorite */
   const toggleFavorite = useCallback(async () => {
@@ -84,6 +89,7 @@ export function useFavoriteToggle({
         // ✅ Show success toast ONLY after API succeeds
         toast.success('Removed from favorites');
       }
+      dispatch(favoriteChanged({ listingId, isFavorited: nextState }));
     } catch (err) {
       // ❌ Rollback optimistic update
       setIsFavorited(previousState);
@@ -101,7 +107,7 @@ export function useFavoriteToggle({
       inFlightRef.current = false;
       setIsLoading(false);
     }
-  }, [listingId, isFavorited, isLoggedIn, navigate]);
+  }, [listingId, isFavorited, isLoggedIn, navigate, dispatch]);
 
   return {
     isFavorited,

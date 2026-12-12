@@ -1,4 +1,5 @@
 const pool = require('../config/database');
+const { publicListingsSql } = require('../utils/publicListings');
 const { generateId, timeAgo } = require('../utils/helpers');
 const { CHAT_ATTACHMENT_FOLDER, uploadToCloudinary } = require('../utils/imageService');
 const { attachmentPath, legacyAsset, signedAssetUrl } = require('../utils/chatAttachments');
@@ -319,20 +320,17 @@ exports.getOrCreateConversation = async (req, res, next) => {
       return res.json({ success: true, data: conversation[0] });
     }
 
-    const listing = await pool.query(
-      'SELECT 1 FROM listings WHERE id = $1 AND user_id = $2',
-      [listingId, participantId]
-    );
-    if (!listing.rowCount) {
-      return res.status(400).json({ success: false, message: 'Invalid listing owner' });
-    }
-
-    // create new conversation
     const conversationId = generateId();
-    await pool.query(
-      `INSERT INTO conversations (id, listing_id, participant1_id, participant2_id) VALUES ($1, $2, $3, $4)`,
+    const inserted = await pool.query(
+      `INSERT INTO conversations (id, listing_id, participant1_id, participant2_id)
+       SELECT $1, l.id, $3, l.user_id FROM ${publicListingsSql()} l
+       WHERE l.id = $2 AND l.user_id = $4 AND l.status = 'active'
+       RETURNING *`,
       [conversationId, listingId, userId, participantId]
     );
+    if (!inserted.rowCount) {
+      return res.status(409).json({ success: false, message: 'This listing is unavailable.' });
+    }
 
     // Increment responses_count for the listing
     await pool.query(
@@ -340,15 +338,10 @@ exports.getOrCreateConversation = async (req, res, next) => {
       [listingId]
     );
 
-    const newConversation = await pool.query(
-      `SELECT * FROM conversations WHERE id = $1`,
-      [conversationId]
-    );
-
     res.status(201).json({
       success: true,
       message: 'Conversation created successfully',
-      data: newConversation.rows[0],
+      data: inserted.rows[0],
     });
   } catch (error) {
     next(error);

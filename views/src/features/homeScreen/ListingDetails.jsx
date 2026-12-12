@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { ListingManager } from './components/ListingManager';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   ArrowLeft,
@@ -20,6 +21,8 @@ import { formatMonthYear } from '../../utils/date.js';
 export function ListingDetails() {
   const { selectedListingId } = useParams();
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const [revision, setRevision] = useState(0);
   const currentUser = useSelector((state) => state.auth.user);
   const [listing, setListing] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -37,6 +40,7 @@ export function ListingDetails() {
       }
 
       try {
+        setError(null);
         setLoading(true);
         const response = await apiClient.get(
           `/api/listings/${selectedListingId}`
@@ -61,7 +65,7 @@ export function ListingDetails() {
     };
 
     fetchListingDetails();
-  }, [selectedListingId]);
+  }, [selectedListingId, revision]);
 
   useEffect(() => {
     const fetchSimilarListings = async () => {
@@ -143,8 +147,12 @@ export function ListingDetails() {
     } catch (err) {
       // Fallback to clipboard if Web Share API is not supported
       if (err.name !== 'AbortError') {
-        navigator.clipboard.writeText(url);
-        toast.success('Link copied to clipboard!');
+        try {
+          await navigator.clipboard.writeText(url);
+          toast.success('Link copied to clipboard!');
+        } catch {
+          toast.error('Could not copy link');
+        }
       }
     }
   };
@@ -204,7 +212,7 @@ export function ListingDetails() {
         <div className="px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button
-              onClick={() => navigate('/homeFeed')}
+              onClick={() => state?.fromListings ? navigate(-1) : navigate('/homeFeed')}
               className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
             >
               <ArrowLeft className="w-5 h-5" />
@@ -212,6 +220,7 @@ export function ListingDetails() {
             <h2>Listing Details</h2>
           </div>
           <button
+            title="Share listing"
             onClick={handleShare}
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
           >
@@ -303,13 +312,19 @@ export function ListingDetails() {
             <FavoriteButton listingId={listing.id} size="lg" />
           </div>
 
-          <h1 className="mb-4">{listing.title}</h1>
+          {listing.status && <p className="capitalize text-sm font-medium text-gray-600 mb-2">
+            {listing.status === 'cancelled' ? 'Paused' : listing.status}
+          </p>}
+          <h1 className="mb-4 break-words">{listing.title}</h1>
 
           <p className="text-gray-700 mb-6 leading-relaxed whitespace-pre-line">
             {listing.description}
           </p>
 
-          <div className="flex flex-col gap-3 mb-6">
+          <div className="flex flex-col gap-3 mb-6 break-words">
+            {listing.availability && <p>Availability: {listing.availability}</p>}
+            {listing.trading_for && <p>Looking for: {listing.trading_for}</p>}
+            {listing.location_label && <p>Location: {listing.location_label}</p>}
             <div className="flex items-center gap-2 text-gray-600">
               <MapPin className="w-5 h-5" />
               <span>
@@ -329,6 +344,10 @@ export function ListingDetails() {
             </div>
           </div>
         </div>
+
+        {currentUser?.id === listing.user_id && (
+          <ListingManager listing={listing} refresh={() => setRevision(n => n + 1)} />
+        )}
 
         {/* Author Info */}
         <div className="bg-white border-b border-gray-200 p-6">
@@ -448,7 +467,7 @@ export function ListingDetails() {
         </div>
       </div>
 
-      {/* Bottom CTA */}
+      {currentUser?.id !== listing.user_id && listing.status === 'active' && (
       <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4">
         <div className="max-w-2xl mx-auto">
           <button
@@ -459,7 +478,7 @@ export function ListingDetails() {
             Send Message to {listing.author_name?.split(' ')[0] || 'Seller'}
           </button>
         </div>
-      </div>
+      </div>)}
     </div>
   );
 }
