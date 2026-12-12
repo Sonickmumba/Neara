@@ -8,7 +8,7 @@ export const fetchHomeFeed = createAsyncThunk(
     const type = { offers: 'offer', needs: 'need' }[getState().homeFeed.activeTab];
     try {
       const response = await apiClient.get(personalized ? '/api/listings/recommendations' : '/api/listings', {
-        params: { type, ...cursor }, signal,
+        params: { type, ...cursor, ...(!personalized && !type && !cursor ? { sponsored: true } : {}) }, signal,
       });
       return response.data;
     } catch (err) {

@@ -1,3 +1,4 @@
+import { PromotionReview } from '../../components/Promotions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
@@ -72,6 +73,7 @@ export function UserSettingsScreen() {
 
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [reviewerId, setReviewerId] = useState(null);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [savingPrivacy, setSavingPrivacy] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -156,6 +158,7 @@ export function UserSettingsScreen() {
       try {
         const res = await apiClient.get('/api/users/settings');
         if (!active) return;
+        setReviewerId(res.data?.data?.promotionReviewer ? currentUser.id : null);
         const serverNotifications = res.data?.data?.notifications;
         const serverPrivacy = res.data?.data?.privacy;
 
@@ -902,6 +905,7 @@ export function UserSettingsScreen() {
               </button>
             </div>
 
+            {reviewerId && reviewerId === currentUser?.id && <PromotionReview key={reviewerId} />}
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
               <div className="px-6 py-4 border-b border-gray-200">
                 <h3 className="font-semibold text-gray-900">More</h3>

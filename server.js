@@ -1,4 +1,3 @@
-const { blockedSql } = require('./utils/communitySafety');
 const express = require('express');
 const path = require('path');
 
@@ -65,6 +64,7 @@ const validateProductionEnv = () => {
 };
 
 validateProductionEnv();
+const promotions = require('./utils/promotions').offer();
 
 const http = require('http');
 const { Server } = require('socket.io');
@@ -83,13 +83,10 @@ const {
   csrfProtection,
   getCsrfToken,
 } = require('./middleware/csrfProtection');
-const {
-  authLimiter,
-  verificationLimiter,
-  passwordResetLimiter,
-  uploadLimiter,
-  pushLimiter,
-} = require('./middleware/rateLimits');
+const { createLimiters } = require('./middleware/rateLimits');
+const { monitor } = require('./middleware/monitoring');
+const { connectScaling } = require('./config/scaling');
+const { registerChat } = require('./utils/chatSockets');
 
 // imports routes here
 const authRoutes = require('./routes/authRoutes');
@@ -121,14 +118,18 @@ const io = new Server(server, {
 });
 
 app.set('io', io);
+let scaling;
+let draining = false;
 
 // cors for cross-origin requests here
 app.use(securityHeaders);
+monitor(app, { db, io, draining: () => draining, checkRedis: () => scaling?.check() });
 app.use(
   cors({
     origin: process.env.CORS_ORIGIN || 'http://localhost:3000',
     credentials: true,
     exposedHeaders: [
+      'X-Request-Id',
       'X-RateLimit-Limit',
       'X-RateLimit-Remaining',
       'Retry-After',
@@ -186,29 +187,38 @@ io.use((socket, next) => {
 
 app.use('/api', csrfProtection);
 
-app.use(
-  ['/api/auth/login', '/api/auth/register'],
-  authLimiter
-);
-app.use(
-  [
-    '/api/auth/send-verification',
-    '/api/auth/verify-email',
-    '/api/auth/phone/send-code',
-    '/api/auth/phone/verify-code',
-  ],
-  verificationLimiter
-);
-app.use(
-  ['/api/auth/request-password-reset', '/api/auth/reset-password'],
-  passwordResetLimiter
-);
-app.use(['/api/images/upload', /\/api\/conversations\/[^/]+\/attachments$/], uploadLimiter);
-app.use(['/api/push/subscribe', '/api/push/unsubscribe'], pushLimiter);
+const limited = express.Router();
+app.use(limited);
+
+async function configureLimits() {
+  const { ready, authLimiter, verificationLimiter, passwordResetLimiter, uploadLimiter, pushLimiter } =
+    createLimiters(scaling?.pub);
+  await ready;
+  limited.use(
+    ['/api/auth/login', '/api/auth/register'],
+    authLimiter
+  );
+  limited.use(
+    [
+      '/api/auth/send-verification',
+      '/api/auth/verify-email',
+      '/api/auth/phone/send-code',
+      '/api/auth/phone/verify-code',
+    ],
+    verificationLimiter
+  );
+  limited.use(
+    ['/api/auth/request-password-reset', '/api/auth/reset-password'],
+    passwordResetLimiter
+  );
+  limited.use(['/api/images/upload', /\/api\/conversations\/[^/]+\/attachments$/], uploadLimiter);
+  limited.use(['/api/push/subscribe', '/api/push/unsubscribe'], pushLimiter);
+}
 
 // API Routes here
 app.use('/api/auth', authRoutes);
 app.use('/api/listings', listingsRoutes);
+app.use('/api/promotions', require('./routes/promotionRoutes'));
 app.use('/api/users', usersRoutes);
 app.use('/api/safety', require('./routes/safetyRoutes'));
 app.use('/api/notifications', notificationsRoutes);
@@ -224,176 +234,6 @@ app.get('/api/status', (req, res) => {
   res.json({ success: true, message: 'API is running' });
 });
 
-// ==========
-
-/* ======================
-   SOCKET EVENTS
-====================== */
-
-// Presence tracking (in-memory; swap for Redis adapter for multi-server deployments)
-// Map<conversationId, Map<userId, Set<socketId>>>
-const presenceMap = new Map();
-// Map<socketId, { userId, conversationId }>
-const socketMeta = new Map();
-
-// Online presence includes background tabs; only visible chats suppress push.
-io.isConversationVisible = (conversationId, userId) => {
-  const sockets = presenceMap.get(conversationId)?.get(String(userId));
-  for (const id of sockets || []) {
-    const meta = socketMeta.get(id);
-    if (meta?.conversationId === conversationId && meta.visible) return true;
-  }
-  return false;
-};
-io.closeBlockedRoom = (conversationId) => {
-  io.to(conversationId).emit('contact_unavailable', { conversationId });
-  io.in(conversationId).socketsLeave(conversationId);
-  for (const sockets of presenceMap.get(conversationId)?.values() || []) {
-    for (const id of sockets) {
-      if (socketMeta.get(id)?.conversationId === conversationId) socketMeta.delete(id);
-    }
-  }
-  presenceMap.delete(conversationId);
-};
-
-function addPresence(conversationId, userId, socketId) {
-  if (!presenceMap.has(conversationId))
-    presenceMap.set(conversationId, new Map());
-  const conv = presenceMap.get(conversationId);
-  if (!conv.has(userId)) conv.set(userId, new Set());
-  conv.get(userId).add(socketId);
-}
-
-// Returns true when the user has no remaining sockets in this conversation
-function removePresence(conversationId, userId, socketId) {
-  const conv = presenceMap.get(conversationId);
-  if (!conv) return false;
-  const sockets = conv.get(userId);
-  if (!sockets) return false;
-  sockets.delete(socketId);
-  if (sockets.size === 0) {
-    conv.delete(userId);
-    if (conv.size === 0) presenceMap.delete(conversationId);
-    return true;
-  }
-  return false;
-}
-
-function getOnlineUserIds(conversationId, excludeUserId) {
-  const conv = presenceMap.get(conversationId);
-  if (!conv) return [];
-  return Array.from(conv.keys()).filter((id) => id !== String(excludeUserId));
-}
-
-async function canAccessConversation(conversationId, userId) {
-  const { rowCount } = await db.query(
-    `
-    SELECT 1
-    FROM conversations
-    WHERE id = $1
-      AND (participant1_id = $2 OR participant2_id = $2)
-      AND NOT ${blockedSql('participant1_id','participant2_id')}
-    LIMIT 1
-    `,
-    [conversationId, userId]
-  );
-
-  return rowCount > 0;
-}
-
-io.on('connection', (socket) => {
-  console.log('🟢 Socket connected:', socket.id);
-
-  // Accepts { conversationId, userId } (new) or plain conversationId string (legacy)
-  socket.on('join-conversation', async (data, ack) => {
-    const conversationId =
-      typeof data === 'object' ? data.conversationId : data;
-    const userId = String(socket.request.user?.id || '');
-
-    if (!conversationId || !userId) {
-      if (ack) ack(false);
-      return;
-    }
-
-    try {
-      const allowed = await canAccessConversation(conversationId, userId);
-      if (!allowed) {
-        if (ack) ack(false);
-        socket.emit('conversation_access_denied', { conversationId });
-        return;
-      }
-    } catch (error) {
-      console.error('Socket conversation access check failed:', error.message);
-      if (ack) ack(false);
-      return;
-    }
-
-    if (!socket.connected) return;
-    socket.join(conversationId);
-
-    addPresence(conversationId, userId, socket.id);
-    socketMeta.set(socket.id, { userId, conversationId, visible: data?.visible !== false });
-
-    // Tell the joiner who else is already online in this conversation
-    const onlineNow = getOnlineUserIds(conversationId, userId);
-    socket.emit('presence_snapshot', onlineNow);
-
-    // Tell everyone else that this user came online
-    socket.to(conversationId).emit('partner_online', { userId });
-
-    if (ack) ack(true);
-  });
-
-  socket.on('conversation_visibility', (data) => {
-    const meta = socketMeta.get(socket.id);
-    if (meta && meta.conversationId === data?.conversationId && typeof data.visible === 'boolean') {
-      meta.visible = data.visible;
-    }
-  });
-
-  // Handle typing indicator
-  socket.on('user_typing', (conversationId, userData) => {
-    if (!conversationId || !userData) return;
-    const meta = socketMeta.get(socket.id);
-    if (!meta || meta.conversationId !== conversationId) return;
-
-    // Broadcast to all users in the conversation except the sender
-    socket.to(conversationId).emit('user_typing', {
-      userId: meta.userId,
-      userName: userData.userName,
-      timestamp: Date.now(),
-    });
-  });
-
-  // Handle stopped typing indicator
-  socket.on('user_stopped_typing', (conversationId, userId) => {
-    if (!conversationId || !userId) return;
-    const meta = socketMeta.get(socket.id);
-    if (!meta || meta.conversationId !== conversationId) return;
-
-    // Broadcast to all users in the conversation except the sender
-    socket.to(conversationId).emit('user_stopped_typing', {
-      userId: meta.userId,
-    });
-  });
-
-  socket.on('disconnect', () => {
-    console.log('🔴 Socket disconnected:', socket.id);
-
-    const meta = socketMeta.get(socket.id);
-    if (meta) {
-      const { userId, conversationId } = meta;
-      const wasLastSocket = removePresence(conversationId, userId, socket.id);
-      socketMeta.delete(socket.id);
-
-      // Only broadcast offline when the user's last socket leaves (multi-tab safe)
-      if (wasLastSocket) {
-        socket.to(conversationId).emit('partner_offline', { userId });
-      }
-    }
-  });
-});
-
 app.use('/api', (req, res) => {
   res.status(404).json({
     success: false,
@@ -404,7 +244,7 @@ app.use('/api', (req, res) => {
 app.use((err, req, res, next) => {
   if (res.headersSent || !req.path.startsWith('/api')) return next(err);
 
-  console.error(err);
+  console.error(JSON.stringify({ event: 'api_error', id: res.get('X-Request-Id'), type: err.name }));
 
   const status =
     err.name === 'MulterError' && err.code === 'LIMIT_FILE_SIZE'
@@ -431,6 +271,31 @@ app.get('/{*path}', (req, res) => {
    START SERVER
 ====================== */
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`API Server is running at http://localhost:${PORT}.`);
+async function shutdown(code = 0) {
+  if (draining) return;
+  draining = true;
+  const deadline = setTimeout(() => process.exit(1), 15000);
+  deadline.unref();
+  await new Promise(resolve => io.close(resolve));
+  await scaling?.close();
+  await db.end();
+  process.exit(code);
+}
+
+async function start() {
+  if (promotions) await db.query('SELECT amount_ngwee, payment_reference FROM listing_promotions LIMIT 0');
+  scaling = await connectScaling(io, process.env.REDIS_URL, () => {
+    console.error('Redis connection lost; restarting worker');
+    void shutdown(1);
+  });
+  await configureLimits();
+  registerChat(io, db, Boolean(scaling));
+  process.once('SIGTERM', () => shutdown());
+  process.once('SIGINT', () => shutdown());
+  server.listen(PORT, () => console.log('API server listening on port ' + PORT));
+}
+
+start().catch(err => {
+  console.error('Server startup failed:', err.code || err.name);
+  process.exit(1);
 });

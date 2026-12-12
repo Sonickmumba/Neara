@@ -27,6 +27,7 @@ export function ListingsFeed({ listings }) {
           >
             <div className="flex items-start justify-between mb-3">
               <div className="flex items-center gap-2 flex-wrap">
+                {listing.promoted_until && <span className="font-semibold text-xs text-teal-800">Sponsored</span>}
                 <span
                   className={`px-3 py-1 rounded-full text-sm ${
                     listing.type === 'offer'

@@ -25,9 +25,24 @@ export function HomeFeed() {
   const navigate = useNavigate();
 
   const userId = useSelector(state => state.auth.user?.id);
-  const { nextCursor, error } = useSelector(state => state.homeFeed);
+  const { nextCursor, error, sponsored } = useSelector(state => state.homeFeed);
   const load = useCallback(cursor => dispatch(fetchHomeFeed({ cursor })), [dispatch]);
-  const listings = useSelector(selectFilteredListings);
+  const organic = useSelector(selectFilteredListings);
+  const [expired, setExpired] = useState(null);
+  const until = sponsored?.promoted_until;
+  useEffect(() => {
+    if (!until) return;
+    let timer;
+    const check = () => {
+      const ms = Date.parse(until) - Date.now();
+      if (ms > 0) timer = setTimeout(check, Math.min(ms, 86400000));
+      else setExpired(until);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [until]);
+  const listings = sponsored && expired !== until
+    ? [sponsored, ...organic.filter(item => item.id !== sponsored.id)] : organic;
   const status = useSelector(selectFeedStatus);
   const activeTab = useSelector(selectActiveTab);
 

@@ -642,6 +642,8 @@ exports.sendMessage = async (req, res, next) => {
 
     await client.query('COMMIT');
     transactionStarted = false;
+    client.release();
+    client = null;
 
     // Broadcast via Socket.IO to the room
     if (io) {
@@ -649,7 +651,7 @@ exports.sendMessage = async (req, res, next) => {
     }
 
     // Send Web Push notification if the recipient is not actively viewing this conversation
-    const recipientIsPresent = io?.isConversationVisible?.(conversationId, recipientId);
+    const recipientIsPresent = await io?.isConversationVisible?.(conversationId, recipientId);
 
     if (!recipientIsPresent) {
       const pushBody = trimmedContent

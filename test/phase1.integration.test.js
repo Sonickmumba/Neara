@@ -6,7 +6,7 @@ const { Pool } = require('pg');
 const express = require('express');
 
 // Opt in to a local database with PostGIS. No live provider calls or real user data.
-test('Phase 1 through 5 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
+test('Phase 1 through 6 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
   require('dotenv').config({ quiet: true });
   const host = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).hostname : process.env.DB_HOST || 'localhost';
@@ -34,6 +34,8 @@ test('Phase 1 through 5 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
 
   await pool.query(readFileSync('db/migration_phase4.sql', 'utf8'));
   await pool.query(readFileSync('db/migration_phase5.sql', 'utf8'));
+  await pool.query(readFileSync('db/migration_phase6.sql', 'utf8'));
+  process.env.PROMOTIONS_ENABLED = 'false';
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
   };
@@ -70,7 +72,7 @@ test('Phase 1 through 5 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
     next();
   });
   for (const [name, file] of Object.entries({
-    auth: 'auth', listings: 'listing', users: 'user', trades: 'trade', reviews: 'review',
+    promotions: 'promotion', auth: 'auth', listings: 'listing', users: 'user', trades: 'trade', reviews: 'review',
     conversations: 'conversation', favorites: 'favorite', activity: 'activity', notifications: 'notification', safety: 'safety',
   })) app.use('/api/' + name, require('../routes/' + file + 'Routes'));
   const server = app.listen(0, '127.0.0.1');
@@ -545,5 +547,52 @@ test('Phase 1 through 5 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
       return Promise.resolve(new Response('image', { headers: { 'Content-Type': 'image/png' } }));
     });
     assert.equal((await request(buyer, route)).raw, 'image');
+  });
+  await t.test('promotions require verified ownership and independent payment confirmation', async () => {
+    const id = randomUUID();
+    const id2 = randomUUID();
+    await pool.query(`INSERT INTO listings(id,user_id,type,category,title,description)
+      SELECT unnest($1::varchar[]),$2,'offer','goods','Sponsored test','Promotion description'`, [[id,id2],owner]);
+    const payload = { listingId: id, amount: 2500, days: 7 };
+    assert.equal((await request(owner, 'promotions', payload)).status, 404);
+    Object.assign(process.env, {
+      PROMOTIONS_ENABLED: 'true', PROMOTION_PRICE_NGWEE: '2500', PROMOTION_DAYS: '7',
+      PROMOTION_PAYMENT_INSTRUCTIONS: 'Fixture', PROMOTION_REVIEWER_IDS: [owner,other].join(','),
+    });
+    assert.equal((await request(unverified, 'promotions', payload)).status, 403);
+    assert.equal((await request(buyer, 'promotions', payload)).status, 409);
+    assert.equal((await request(owner, 'promotions', { ...payload, amount: 1 })).status, 409);
+    const attempts = await Promise.all([1,2].map(() => request(owner, 'promotions', payload)));
+    assert.deepEqual(attempts.map(x => x.status).sort(), [201,409]);
+    const promoId = attempts.find(x => x.status === 201).data.id;
+    const review = 'promotions/' + promoId + '/review';
+    const payment = { decision: 'confirmed', reference: 'receipt-101' };
+    assert.equal((await request(buyer,'promotions')).status, 403);
+    assert.equal((await request(other,'promotions')).data[0].id, promoId);
+    assert.equal((await request(owner,'listings/' + id)).data.promotion.latest.status, 'pending');
+    assert.equal((await request(buyer,'listings/' + id)).data.promotion, undefined);
+    const feed = async actor => (await request(actor,'listings?sponsored=true')).sponsored;
+    assert.equal(await feed(buyer), null);
+    assert.equal((await request(buyer, review, payment, 'PATCH')).status, 403);
+    assert.equal((await request(owner, review, payment, 'PATCH')).status, 409);
+    assert.equal((await request(other, review, {}, 'PATCH')).status, 400);
+    const results = await Promise.all([1,2].map(() => request(other,review,payment,'PATCH')));
+    assert.deepEqual(results.map(r => r.status).sort(), [200,409]);
+    assert.equal((await request(owner,'promotions',payload)).status,409);
+    assert.equal((await feed(buyer)).id,id);
+    assert.equal(await feed(owner),null);
+    const second = await request(owner,'promotions',{ ...payload, listingId:id2 });
+    const secondPath = 'promotions/' + second.data.id;
+    assert.equal((await request(other, secondPath + '/review', { ...payment, reference:'RECEIPT-101' }, 'PATCH')).status,409);
+    assert.equal((await request(buyer,secondPath+'/cancel',{},'PATCH')).status,409);
+    assert.equal((await request(owner,secondPath+'/cancel',{},'PATCH')).status,200);
+    await pool.query('INSERT INTO user_blocks(blocker_id,blocked_id) VALUES ($1,$2)', [buyer,owner]);
+    assert.equal(await feed(buyer), null);
+    await pool.query('UPDATE listings SET moderation_hidden_at=NOW() WHERE id=$1',[id]);
+    assert.equal(await feed(other), null);
+    await pool.query('UPDATE listings SET moderation_hidden_at=NULL WHERE id=$1',[id]);
+    await pool.query('UPDATE listing_promotions SET ends_at=NOW() WHERE id=$1',[promoId]);
+    assert.equal(await feed(other), null);
+    assert.equal((await request(owner,'listings/' + id)).data.promotion.latest.status, 'expired');
   });
 });

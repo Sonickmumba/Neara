@@ -1,3 +1,4 @@
+const { offer, canReview } = require('../utils/promotions');
 const pool = require('../config/database');
 const { filterProfile } = require('../middleware/profilePrivacy');
 const { publicListingsSql, sanitizeListing } = require('../utils/publicListings');
@@ -173,6 +174,7 @@ exports.getUserSettings = async (req, res, next) => {
     res.json({
       success: true,
       data: {
+        promotionReviewer: Boolean(offer() && canReview(req.user.id)),
         notifications: mapNotificationRow(notificationResult.rows[0]),
         privacy: mapPrivacyRow(privacyResult.rows[0]),
       },

@@ -18,12 +18,17 @@ const poolConfig = process.env.DATABASE_URL
       port: Number(process.env.DB_PORT) || 5432,
     };
 
+const max = Number(process.env.DB_POOL_MAX || 10);
+if (!Number.isInteger(max) || max < 1 || max > 500) throw new Error('Invalid DB_POOL_MAX');
+
 const pool = new Pool({
   ...poolConfig,
-  max: 10,
+  max,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
 });
+
+pool.on('error', () => console.error('Idle database connection failed'));
 
 // Test connection
 pool

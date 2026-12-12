@@ -1,3 +1,4 @@
+import { ListingPromotion } from '../../../components/Promotions';
 import { useState } from 'react';
 import { useDispatch } from 'react-redux';
 import { Pencil, Pause, RefreshCw } from 'lucide-react';
@@ -72,6 +73,7 @@ export function ListingManager({ listing, refresh }) {
           <RefreshCw size={16} /> {listing.status === 'cancelled' ? 'Resume' : 'Renew'} for 30 days
         </button>
       </div>
+      {listing.status === 'active' && listing.promotion && <ListingPromotion listing={listing} refresh={refresh} />}
     </div>
   );
 }

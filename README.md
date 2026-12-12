@@ -268,6 +268,37 @@ After Phase 4, run `npm run db:migrate:phase5` before deploying the server, then
 - The chat requests `markRead=false`, then acknowledges reads when visible at the latest messages. On reconnect it automatically recovers up to five pages; earlier history can still be loaded manually.
 - Run `npm test` and, on a local test database, `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js`. Before releasing, check two signed-in devices: open the keyboard, rotate, send an attachment, background one device and reconnect after missed messages. Verify the unread badge clears on return to the latest message.
 
+## Phase 6 rollout
+
+After Phase 5, install server dependencies with `npm ci` and apply `npm run db:migrate:phase6` before enabling promotions. Fresh databases use `db/schema.sql`. Rebuild the client. All optional features below default to off. The existing PostgreSQL session store is unchanged.
+
+### Scaling and monitoring
+
+- Set `DB_POOL_MAX` per process (default 10). Budget for all replicas including rolling deployments, migrations and administrative connections. Do not increase the pool without checking database capacity.
+- For multiple workers, set the same `REDIS_URL`, database, session secret and app config on every replica. Use a private dedicated Redis service per environment with TLS, pub/sub and scripting enabled. Configure load balancer affinity for Socket.IO polling, WebSocket upgrades and one trusted proxy hop. Without Redis, use a single worker: presence, broadcasts and rate limits stay local.
+- Configure restart on failure. Redis loss terminates the configured worker so it cannot keep stale chat permissions. SIGTERM/SIGINT stop traffic and close sockets, Redis and Postgres; allow more than the 15-second shutdown deadline.
+- Probe `/health/live` for process liveness and `/health/ready` for traffic routing (PostgreSQL, configured Redis and drain state; 503 on failure). Keep the existing `/api/status` for compatibility.
+- Set a random `METRICS_TOKEN` secret to expose `/metrics` with HTTP Bearer authentication. Without it the endpoint returns 404. Scrape each instance privately under the Prometheus job name `neara` using a credentials file, load [alert rules](ops/neara.rules.yml) and configure Alertmanager routing. Tune the thresholds against real traffic. Correlate slow requests and server errors using the `X-Request-Id` response header and JSON logs.
+- Verify using `npm test`, `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js` (local PostGIS) and `NEARA_TEST_REDIS=1 node --test test/infrastructure.test.js` (local redis-server, temporary private socket). These check correctness, not production throughput.
+
+### Promoted listings
+
+Configure these server variables consistently before switching on. The price is an example only, not a default.
+
+```dotenv
+PROMOTIONS_ENABLED=false
+PROMOTION_PRICE_NGWEE=2500
+PROMOTION_DAYS=7
+PROMOTION_REVIEWER_IDS=
+PROMOTION_PAYMENT_INSTRUCTIONS=
+```
+
+Supply comma-separated reviewer user IDs and public payment instructions, including how to associate a payment with the request ID. Never include private credentials. The example price is ZMW 25.00; durations are 1-30 days. Set `PROMOTIONS_ENABLED=true` and restart only when the manual payment process is operational.
+
+Verified owners open their active listing, select **Promote listing** and request the displayed quote. Amount and duration are stored with the request. Reviewers open **Settings > Promotion payments**, match the request ID and exact amount to an independently verified payment, and record its unique transaction reference. They cannot approve their own requests. The app neither collects money nor issues refunds. Handle unmatched payments, rejected requests and refunds manually. Confirmed requests remain in `listing_promotions` for reconciliation even after a listing is deleted.
+
+One eligible, labeled sponsored listing rotates on first-page All feed requests; the organic cursor, search and For You ranking are unchanged. Only active, unblocked, non-hidden listings qualify. Placement time continues while paused. Disabling promotions hides the slot and stops new requests and reviews without deleting records or pausing the clock.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.
@@ -482,7 +513,7 @@ npm run test:watch  # watch mode
 ### 💰 Monetization Options (for sustainability)
 
 - [ ] **Premium Membership** — ad-free experience, unlimited listings, priority support, and advanced analytics
-- [ ] **Promoted Listings** — boost listing visibility for greater reach
+- [x] **Promoted Listings** — boost listing visibility for greater reach
 - [ ] **Local Business Partnerships** — sponsored content from neighborhood shops and businesses
 - [ ] **Freemium Model** — basic features free; charge for premium upgrades
 
