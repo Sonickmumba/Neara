@@ -507,7 +507,7 @@ export function CreateListing({ navigate }) {
                 className="block mb-2 font-medium text-gray-900"
               >
                 <MapPin className="w-4 h-4 inline mr-1" />
-                Location/Neighborhood
+                Public neighborhood (optional)
               </label>
               <input
                 type="text"
@@ -516,7 +516,7 @@ export function CreateListing({ navigate }) {
                 onChange={(e) =>
                   setFormData({ ...formData, location: e.target.value })
                 }
-                placeholder="Downtown, East Side, etc."
+                placeholder="Area only, no street address"
                 className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>

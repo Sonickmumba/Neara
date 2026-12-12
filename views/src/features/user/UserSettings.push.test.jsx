@@ -148,6 +148,18 @@ afterEach(() => {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+it('saves only the selected privacy field immediately', async () => {
+  renderScreen();
+  const label = await screen.findByText('Show Location');
+  const toggle = label.parentElement.parentElement.querySelector('input');
+  await waitFor(() => expect(toggle).toBeEnabled());
+  await userEvent.click(toggle);
+  expect(apiClient.patch).toHaveBeenCalledWith('/api/users/settings', {
+    privacy: { showLocation: false },
+  });
+  await waitFor(() => expect(toggle).not.toBeChecked());
+});
+
 describe('UserSettings — Push Notifications toggle', () => {
   it('renders "Push Notifications" in the notifications section', async () => {
     renderScreen();

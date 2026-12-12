@@ -131,7 +131,7 @@ function App() {
             element={<InterestsSelectionScreen />}
           />
           <Route path="/loginSignup" element={<LoginSignup />} />
-          <Route path="/verifyPhone" element={<PhoneVerificationScreen />} />
+          <Route path="/verifyPhone" element={<RequireAuth><PhoneVerificationScreen /></RequireAuth>} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
 
           <Route path="/homeFeed" element={<HomeFeedLayout />}>

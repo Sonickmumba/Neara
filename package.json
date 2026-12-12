@@ -11,6 +11,7 @@
     "start": "node server.js",
     "db:init": "node db/initDb.js",
     "db:migrate:postgis": "node db/migratePostgis.js",
+    "db:migrate:phase1": "node db/runSqlFile.js db/migration_phase1.sql",
     "db:migrate:message-indexes": "node db/runSqlFile.js db/migration_message_indexes.sql"
   },
   "repository": {

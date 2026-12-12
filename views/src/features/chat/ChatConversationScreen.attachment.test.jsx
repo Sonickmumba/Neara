@@ -71,11 +71,6 @@ import { toast } from 'sonner';
 const CURRENT_USER = { id: 'user-1', name: 'Alice' };
 const authReducer = (state = { user: CURRENT_USER }) => state;
 
-const ATTACHMENT_URL =
-  'https://res.cloudinary.com/demo/neara-chat-attachments/photo.jpg';
-const DOC_URL =
-  'https://res.cloudinary.com/demo/neara-chat-attachments/doc.pdf';
-
 function makeStore() {
   return configureStore({ reducer: { auth: authReducer } });
 }
@@ -248,7 +243,7 @@ describe('ChatConversationScreen — attachment upload', () => {
     apiClient.post.mockResolvedValue({
       data: {
         data: {
-          attachment_url: ATTACHMENT_URL,
+          attachment_id: 'file-1',
           attachment_type: 'image',
           attachment_name: 'photo.jpg',
         },
@@ -271,7 +266,7 @@ describe('ChatConversationScreen — attachment upload', () => {
     apiClient.post.mockResolvedValue({
       data: {
         data: {
-          attachment_url: DOC_URL,
+          attachment_id: 'file-1',
           attachment_type: 'document',
           attachment_name: 'report.pdf',
         },
@@ -297,7 +292,7 @@ describe('ChatConversationScreen — attachment upload', () => {
     apiClient.post.mockResolvedValue({
       data: {
         data: {
-          attachment_url: ATTACHMENT_URL,
+          attachment_id: 'file-1',
           attachment_type: 'image',
           attachment_name: 'photo.jpg',
         },
@@ -321,7 +316,7 @@ describe('ChatConversationScreen — attachment upload', () => {
     apiClient.post.mockResolvedValue({
       data: {
         data: {
-          attachment_url: ATTACHMENT_URL,
+          attachment_id: 'file-1',
           attachment_type: 'image',
           attachment_name: 'photo.jpg',
         },
@@ -343,7 +338,7 @@ describe('ChatConversationScreen — attachment upload', () => {
     apiClient.post.mockResolvedValue({
       data: {
         data: {
-          attachment_url: ATTACHMENT_URL,
+          attachment_id: 'file-1',
           attachment_type: 'image',
           attachment_name: 'photo.jpg',
         },
@@ -398,7 +393,7 @@ describe('ChatConversationScreen — send with attachment', () => {
     apiClient.post.mockResolvedValueOnce({
       data: {
         data: {
-          attachment_url: ATTACHMENT_URL,
+          attachment_id: 'file-1',
           attachment_type: attachmentType,
           attachment_name: attachmentType === 'image' ? 'photo.jpg' : 'doc.pdf',
         },
@@ -428,7 +423,7 @@ describe('ChatConversationScreen — send with attachment', () => {
           sender_id: 'user-1',
           sender_name: 'Alice',
           content: null,
-          attachment_url: ATTACHMENT_URL,
+          attachment_url: '/api/conversations/conv-1/attachments/msg-new',
           attachment_type: attachmentType,
           attachment_name: attachmentType === 'image' ? 'photo.jpg' : 'doc.pdf',
           created_at: new Date().toISOString(),
@@ -448,11 +443,7 @@ describe('ChatConversationScreen — send with attachment', () => {
       const calls = apiClient.post.mock.calls;
       const sendCall = calls.find((c) => c[0].includes('/messages'));
       expect(sendCall).toBeTruthy();
-      expect(sendCall[1]).toMatchObject({
-        attachment_url: ATTACHMENT_URL,
-        attachment_type: 'image',
-        attachment_name: 'photo.jpg',
-      });
+      expect(sendCall[1]).toEqual({ attachment_id: 'file-1' });
     });
   });
 
@@ -468,7 +459,7 @@ describe('ChatConversationScreen — send with attachment', () => {
       const calls = apiClient.post.mock.calls;
       const sendCall = calls.find((c) => c[0].includes('/messages'));
       expect(sendCall[1]).not.toHaveProperty('content');
-      expect(sendCall[1]).toHaveProperty('attachment_url', ATTACHMENT_URL);
+      expect(sendCall[1]).toHaveProperty('attachment_id', 'file-1');
     });
   });
 

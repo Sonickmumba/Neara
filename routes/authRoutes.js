@@ -1,6 +1,7 @@
 const express = require('express');
 const { body } = require('express-validator');
 const ensureAuth = require('../middleware/auth');
+const { profilePrivacy } = require('../middleware/profilePrivacy');
 const authController = require('../controllers/authController');
 const passport = require('passport');
 const {
@@ -157,7 +158,7 @@ router.get('/facebook/callback', (req, res, next) => {
 
 router.get('/me', ensureAuth, authController.getCurrentUser);
 
-router.get('/user/:id', ensureAuth, authController.getUserById);
+router.get('/user/:id', ensureAuth, profilePrivacy, authController.getUserById);
 
 router.post('/logout', ensureAuth, authController.logout);
 

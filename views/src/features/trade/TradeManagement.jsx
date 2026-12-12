@@ -15,6 +15,7 @@ import {
 import { toast } from 'sonner';
 
 import apiClient from '../../services/api';
+import { isVerified, verificationState } from '../../utils/verification';
 import { ReputationBadge } from '../../components/ReputableBadge';
 
 const STATUS_META = {
@@ -89,6 +90,7 @@ export function TradeManagementScreen() {
   }, [loadTrade]);
 
   const isOwner = trade?.owner_id === currentUser?.id;
+  const confirmed = isOwner ? trade?.owner_confirmed_at : trade?.requester_confirmed_at;
   const partnerName = useMemo(() => {
     if (!trade) return 'Partner';
     return isOwner ? trade.requester_name : trade.owner_name;
@@ -116,6 +118,10 @@ export function TradeManagementScreen() {
 
   const updateStatus = async (nextStatus) => {
     if (!trade?.id || isMutating) return;
+    if (nextStatus !== 'cancelled' && !isVerified(currentUser)) {
+      navigate('/verifyPhone', { state: verificationState(location) });
+      return;
+    }
 
     setIsMutating(true);
     try {
@@ -126,7 +132,9 @@ export function TradeManagementScreen() {
       if (updatedTrade) {
         setTrade((prev) => ({ ...prev, ...updatedTrade }));
       }
-      toast.success(`Trade ${nextStatus}`);
+      toast.success(nextStatus === 'completed' && updatedTrade?.status === 'accepted'
+        ? 'Waiting for your partner to confirm'
+        : `Trade ${nextStatus}`);
     } catch (err) {
       console.error('Failed to update trade status:', err);
       toast.error(
@@ -373,7 +381,7 @@ export function TradeManagementScreen() {
             <>
               <button
                 onClick={() => updateStatus('completed')}
-                disabled={isMutating}
+                disabled={isMutating || !!confirmed}
                 className="w-full bg-blue-600 text-white py-4 rounded-full font-medium hover:bg-blue-700 transition-colors shadow-lg flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 {isMutating ? (
@@ -381,7 +389,7 @@ export function TradeManagementScreen() {
                 ) : (
                   <Check className="w-5 h-5" />
                 )}
-                Mark as Complete
+                {confirmed ? 'Waiting for partner confirmation' : 'Confirm completion'}
               </button>
               <button
                 onClick={() => updateStatus('cancelled')}

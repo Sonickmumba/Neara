@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-const AUTH_BASE_URL = import.meta.env.VITE_BASE_URL || 'http://localhost:3000';
+const AUTH_BASE_URL = import.meta.env.VITE_BASE_URL || window.location.origin;
 
 const socialErrorMessage = (reason) => {
   switch (reason) {
@@ -46,14 +46,10 @@ export function LoginSignup() {
   const location = useLocation();
 
   const authStatus = useSelector((state) => state.auth.status);
-  const authError = useSelector((state) => state.auth.error);
-  // const emailVerificationStatus = useSelector(
-  //   (state) => state.auth.emailVerificationStatus
-  // );
-
-  const isSubmitting = authStatus === 'loading';
-  const [showVerificationUI, setShowVerificationUI] = useState(false);
+  const sendingCode = useSelector((state) => state.auth.emailVerificationStatus === 'pending');
+  const isSubmitting = authStatus === 'loading' || sendingCode;
   const [pendingEmail, setPendingEmail] = useState(null);
+  const [verifiedEmail, setVerifiedEmail] = useState(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
 
   const [mode, setMode] = useState('login'); // 'login' or 'signup'
@@ -69,12 +65,6 @@ export function LoginSignup() {
   const [errors, setErrors] = useState({});
 
   useEffect(() => {
-    if (authError) {
-      toast.error(authError);
-    }
-  }, [authError]);
-
-  useEffect(() => {
     const params = new URLSearchParams(location.search);
     const social = params.get('social');
     const reason = params.get('reason');
@@ -85,37 +75,68 @@ export function LoginSignup() {
     }
   }, [location.search, navigate]);
 
-  // navigation happens once the register thunk has resolved; see
-  // onVerified handler below.
+  const passwordRules = [
+    { label: 'At least 8 characters', met: Array.from(formData.password).length >= 8 },
+    { label: 'An uppercase letter, a lowercase letter and a number',
+      met: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(formData.password) },
+  ];
 
-  const validateEmail = (email) => {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  const finishLogin = (user, message) => {
+    toast.success(message);
+    if (!user?.phone_verified) {
+      toast.info('You can verify your phone later from settings.');
+    }
+    navigate('/homeFeed');
   };
 
-  const validatePassword = (password) => {
-    return password.length >= 8;
+  const completeSignup = async (email) => {
+    const { password, name } = formData;
+    const result = await dispatch(registerUser({ email, password, name: name.trim() }));
+    dispatch(resetEmailVerification());
+    setPendingEmail(null);
+    if (registerUser.fulfilled.match(result)) {
+      finishLogin(result.payload, 'Account created!');
+      return;
+    }
+
+    // A field validation failure happens before the server consumes the email proof.
+    setVerifiedEmail(result.meta.validationFailed ? email : null);
+    const message = result.payload || 'Registration failed';
+    if (message.toLowerCase().includes('already exists')) {
+      try {
+        const user = await dispatch(loginUser({ email, password })).unwrap();
+        finishLogin(user, 'Welcome back!');
+      } catch {
+        toast.error('An account already exists. Sign in or reset your password.');
+      }
+      return;
+    }
+    toast.error(message);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    // Validation
+    if (isSubmitting) return;
+    const email = formData.email.trim();
     const newErrors = {};
 
     if (mode === 'signup' && !formData.name.trim()) {
       newErrors.name = 'Name is required';
     }
 
-    if (!formData.email.trim()) {
+    if (!email) {
       newErrors.email = 'Email is required';
-    } else if (!validateEmail(formData.email)) {
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       newErrors.email = 'Invalid email address';
     }
 
     if (!formData.password) {
       newErrors.password = 'Password is required';
-    } else if (!validatePassword(formData.password)) {
+    } else if (!passwordRules[0].met) {
       newErrors.password = 'Password must be at least 8 characters';
+    } else if (mode === 'signup' && !passwordRules[1].met) {
+      newErrors.password = 'Include an uppercase letter, a lowercase letter and a number.';
     }
 
     if (mode === 'signup') {
@@ -133,39 +154,19 @@ export function LoginSignup() {
 
     try {
       if (mode === 'signup') {
-        // Send verification email first
-        await dispatch(sendVerificationEmail({ email: formData.email })).unwrap();
-        setPendingEmail(formData.email);
-        setShowVerificationUI(true);
-        // Don't navigate yet - wait for email verification
-      } else {
-        const user = await dispatch(
-          loginUser({
-            email: formData.email,
-            password: formData.password,
-          })
-        ).unwrap();
-
-        toast.success('Welcome back!');
-        if (!user?.phone_verified) {
-          toast.info('You can verify your phone later from settings.');
+        if (verifiedEmail === email) {
+          await completeSignup(email);
+          return;
         }
-        navigate('/homeFeed');
+        await dispatch(sendVerificationEmail({ email })).unwrap();
+        setPendingEmail(email);
+      } else {
+        const user = await dispatch(loginUser({ email, password: formData.password })).unwrap();
+        finishLogin(user, 'Welcome back!');
       }
     } catch (err) {
       toast.error(err);
     }
-
-    // Submit
-    // setIsSubmitting(true);
-
-    // Simulate API call
-
-    // setTimeout(() => {
-    //   setIsSubmitting(false);
-    //   toast.success(mode === 'signup' ? 'Account created!' : 'Welcome back!');
-    //   onNext();
-    // }, 1500);
   };
 
   const handleSocialLogin = (provider) => {
@@ -203,67 +204,12 @@ export function LoginSignup() {
                 setShowForgotPassword(false);
               }}
             />
-          ) : showVerificationUI && pendingEmail ? (
+          ) : pendingEmail ? (
             <EmailVerification
               email={pendingEmail}
-              onVerified={() => {
-                // complete registration and only navigate once the API call
-                // returns so that the session cookie exists when the feed
-                // makes its first request.
-                dispatch(
-                  registerUser({
-                    name: formData.name,
-                    email: formData.email,
-                    password: formData.password,
-                  })
-                )
-                  .unwrap()
-                  .then((user) => {
-                    toast.success('Account created!');
-                    dispatch(resetEmailVerification());
-                    setShowVerificationUI(false);
-                    if (!user?.phone_verified) {
-                      toast.info('You can verify your phone later from settings.');
-                    }
-                    navigate('/homeFeed');
-                  })
-                  .catch((err) => {
-                    // if the failure is because the user already exists,
-                    // try logging them in instead of leaving them stranded.
-                    if (
-                      typeof err === 'string' &&
-                      err.toLowerCase().includes('already exists')
-                    ) {
-                      dispatch(
-                        loginUser({
-                          email: formData.email,
-                          password: formData.password,
-                        })
-                      )
-                        .unwrap()
-                        .then((user) => {
-                          toast.success('Welcome back!');
-                          dispatch(resetEmailVerification());
-                          setShowVerificationUI(false);
-                          if (!user?.phone_verified) {
-                            toast.info(
-                              'You can verify your phone later from settings.'
-                            );
-                          }
-                          navigate('/homeFeed');
-                        })
-                        .catch((loginErr) => {
-                          toast.error(loginErr || 'Login failed');
-                        });
-                    } else {
-                      toast.error(err || 'Registration failed');
-                      // allow user to try again by resetting verification state
-                      dispatch(resetEmailVerification());
-                    }
-                  });
-              }}
+              onVerified={() => completeSignup(pendingEmail)}
               onBack={() => {
-                setShowVerificationUI(false);
+                setPendingEmail(null);
                 dispatch(resetEmailVerification());
               }}
             />
@@ -466,20 +412,16 @@ export function LoginSignup() {
                   )}
                   {mode === 'signup' && (
                     <div className="mt-2 space-y-1">
-                      <div
-                        className={`text-xs flex items-center gap-1 ${
-                          formData.password.length >= 8
-                            ? 'text-green-600'
-                            : 'text-gray-500'
-                        }`}
-                      >
-                        {formData.password.length >= 8 ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <div className="w-3 h-3 border-2 border-current rounded-full"></div>
-                        )}
-                        At least 8 characters
-                      </div>
+                      {passwordRules.map(({ label, met }) => (
+                        <div key={label} className={`text-xs flex items-center gap-1 ${met ? 'text-green-600' : 'text-gray-500'}`}>
+                          {met ? (
+                            <Check className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <div className="w-3 h-3 shrink-0 border-2 border-current rounded-full" />
+                          )}
+                          {label}
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -542,7 +484,7 @@ export function LoginSignup() {
                   {isSubmitting ? (
                     <>
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                      {mode === 'signup'
+                      {sendingCode ? 'Sending code...' : mode === 'signup'
                         ? 'Creating Account...'
                         : 'Signing In...'}
                     </>
@@ -556,11 +498,11 @@ export function LoginSignup() {
                 {mode === 'signup' && (
                   <p className="text-xs text-gray-500 text-center mt-4">
                     By signing up, you agree to our{' '}
-                    <button className="text-blue-600 hover:text-blue-700">
+                    <button type="button" className="text-blue-600 hover:text-blue-700">
                       Terms of Service
                     </button>{' '}
                     and{' '}
-                    <button className="text-blue-600 hover:text-blue-700">
+                    <button type="button" className="text-blue-600 hover:text-blue-700">
                       Privacy Policy
                     </button>
                   </p>

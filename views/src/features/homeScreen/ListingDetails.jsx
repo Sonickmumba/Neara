@@ -313,11 +313,10 @@ export function ListingDetails() {
             <div className="flex items-center gap-2 text-gray-600">
               <MapPin className="w-5 h-5" />
               <span>
-                {listing.neighborhood} •{' '}
+                {listing.neighborhood && `${listing.neighborhood} • `}
                 {listing.distance != null
-                  ? `${listing.distance} km`
-                  : 'Distance unknown'}{' '}
-                away
+                  ? `${listing.distance} km away`
+                  : 'Distance unknown'}
               </span>
             </div>
             <div className="flex items-center gap-2 text-gray-600">

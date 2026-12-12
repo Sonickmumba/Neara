@@ -41,6 +41,7 @@ const avatarFromName = (name) =>
     .toUpperCase();
 
 const toNumberOrNull = (value) => {
+  if (value == null || value === '') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
@@ -405,7 +406,7 @@ export function MapViewScreen() {
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <h2 className="flex-1 font-semibold text-gray-900">Map View</h2>
+            <h2 className="flex-1 font-semibold text-gray-900">Approximate locations</h2>
             <button
               onClick={() => setShowList((prev) => !prev)}
               className="p-2 hover:bg-gray-100 rounded-lg transition-colors"

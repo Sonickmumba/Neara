@@ -334,6 +334,24 @@ CREATE INDEX IF NOT EXISTS idx_trades_requester ON trades(requester_id);
 CREATE INDEX IF NOT EXISTS idx_trades_owner ON trades(owner_id);
 CREATE INDEX IF NOT EXISTS idx_trades_status ON trades(status);
 
+ALTER TABLE trades
+  ADD COLUMN IF NOT EXISTS owner_confirmed_at TIMESTAMP,
+  ADD COLUMN IF NOT EXISTS requester_confirmed_at TIMESTAMP;
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id VARCHAR(36) PRIMARY KEY,
+  conversation_id VARCHAR(36) NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id VARCHAR(36) UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+  public_id TEXT NOT NULL UNIQUE,
+  resource_type TEXT NOT NULL CHECK (resource_type IN ('image', 'raw')),
+  format TEXT,
+  filename TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_conversation ON chat_attachments(conversation_id);
+
 DROP TRIGGER IF EXISTS trg_trades_updated ON trades;
 CREATE TRIGGER trg_trades_updated
 BEFORE UPDATE ON trades

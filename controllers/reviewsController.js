@@ -38,10 +38,10 @@ exports.createReview = async (req, res, next) => {
            We verify if the trade exits & access
         ------------------------------ */
     const tradeResult = await client.query(
-      `SELECT id, owner_id, requester_id
-             FROM trades
-             WHERE id = $1
-               AND status = 'completed'
+      `SELECT t.id, owner_id, requester_id
+             FROM trades t JOIN listings l ON l.id = t.listing_id AND l.user_id = t.owner_id
+             WHERE t.id = $1
+               AND t.status = 'completed'
                AND (owner_id = $2 OR requester_id = $2)`,
       [tradeId, reviewerId]
     );

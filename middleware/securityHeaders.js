@@ -14,7 +14,7 @@ const securityHeaders = helmet({
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com'],
       scriptSrc: ["'self'"],
-      imgSrc: ["'self'", 'data:', 'https:'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'", 'ws:', 'wss:'],
       // Only upgrade HTTP→HTTPS when actually behind a real HTTPS terminator.
       // Sending this over plain HTTP causes Safari to block all sub-resources.

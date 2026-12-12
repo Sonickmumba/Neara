@@ -1,5 +1,6 @@
 import { useSelector } from 'react-redux';
 import { Navigate, useLocation } from 'react-router-dom';
+import { isVerified, verificationState } from '../utils/verification';
 
 export function RequirePhoneVerified({ children }) {
   const user = useSelector((state) => state.auth.user);
@@ -9,16 +10,12 @@ export function RequirePhoneVerified({ children }) {
     return <Navigate to="/loginSignup" replace state={{ from: location }} />;
   }
 
-  if (!user.phone_verified) {
+  if (!isVerified(user)) {
     return (
       <Navigate
         to="/verifyPhone"
         replace
-        state={{
-          phone: user.phone || '',
-          returnTo: `${location.pathname}${location.search || ''}`,
-          allowSkip: false,
-        }}
+        state={verificationState(location)}
       />
     );
   }

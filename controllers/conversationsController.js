@@ -1,70 +1,13 @@
 const pool = require('../config/database');
 const { generateId, timeAgo } = require('../utils/helpers');
-const {
-  CHAT_ATTACHMENT_FOLDER,
-  CHAT_ATTACHMENT_URL_PATTERN,
-  uploadToCloudinary,
-} = require('../utils/imageService');
+const { CHAT_ATTACHMENT_FOLDER, uploadToCloudinary } = require('../utils/imageService');
+const { attachmentPath, legacyAsset, signedAssetUrl } = require('../utils/chatAttachments');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const path = require('node:path');
 const { sendPushToUser } = require('../utils/pushService');
 
 const MAX_MESSAGE_CHARS = 5000;
-const MAX_ATTACHMENT_NAME_CHARS = 255;
-const ALLOWED_ATTACHMENT_TYPES = new Set(['image', 'document']);
-
-const isCloudinaryChatAttachmentUrl = (value) => {
-  try {
-    const url = new URL(value);
-    return (
-      url.protocol === 'https:' &&
-      url.hostname === 'res.cloudinary.com' &&
-      CHAT_ATTACHMENT_URL_PATTERN.test(url.pathname)
-    );
-  } catch {
-    return false;
-  }
-};
-
-const normalizeAttachmentPayload = ({ url, type, name }) => {
-  if (!url && !type && !name) return null;
-
-  if (!url || !type || !name) {
-    const error = new Error('Attachment URL, type, and name are required');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const normalizedType = String(type).trim().toLowerCase();
-  const normalizedName = String(name).trim();
-  const normalizedUrl = String(url).trim();
-
-  if (!ALLOWED_ATTACHMENT_TYPES.has(normalizedType)) {
-    const error = new Error('Invalid attachment type');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (
-    !normalizedName ||
-    normalizedName.length > MAX_ATTACHMENT_NAME_CHARS ||
-    /[/\\]/.test(normalizedName)
-  ) {
-    const error = new Error('Invalid attachment name');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (!isCloudinaryChatAttachmentUrl(normalizedUrl)) {
-    const error = new Error('Invalid attachment URL');
-    error.statusCode = 400;
-    throw error;
-  }
-
-  return {
-    url: normalizedUrl,
-    type: normalizedType,
-    name: normalizedName,
-  };
-};
 
 async function markConversationReadForUser(db, conversationId, userId) {
   const messagesResult = await db.query(
@@ -220,8 +163,8 @@ exports.getUserConversations = async (req, res, next) => {
         END AS partner_rating,
 
         CASE
-          WHEN c.participant1_id = $1 THEN u2.email_verified
-          ELSE u1.email_verified
+          WHEN c.participant1_id = $1 THEN (u2.email_verified AND u2.phone_verified AND u2.phone IS NOT NULL)
+          ELSE (u1.email_verified AND u1.phone_verified AND u1.phone IS NOT NULL)
         END AS partner_is_verified,
 
         CASE
@@ -376,7 +319,15 @@ exports.getOrCreateConversation = async (req, res, next) => {
       return res.json({ success: true, data: conversation[0] });
     }
 
-    // create new conversion
+    const listing = await pool.query(
+      'SELECT 1 FROM listings WHERE id = $1 AND user_id = $2',
+      [listingId, participantId]
+    );
+    if (!listing.rowCount) {
+      return res.status(400).json({ success: false, message: 'Invalid listing owner' });
+    }
+
+    // create new conversation
     const conversationId = generateId();
     await pool.query(
       `INSERT INTO conversations (id, listing_id, participant1_id, participant2_id) VALUES ($1, $2, $3, $4)`,
@@ -460,6 +411,11 @@ exports.getMessages = async (req, res, next) => {
       ? messagesResult.rows.slice(0, limit)
       : messagesResult.rows;
     const messages = [...slice].reverse();
+    for (const message of messages) {
+      if (message.attachment_url) {
+        message.attachment_url = attachmentPath(conversationId, message.id);
+      }
+    }
 
     // Mark messages as read
     if (!before) {
@@ -534,16 +490,14 @@ exports.sendMessage = async (req, res, next) => {
   try {
     const { conversationId } = req.params;
     const content = req.body.content || req.body.message;
-    const { attachment_url, attachment_type, attachment_name } = req.body;
+    const { attachment_id: attachmentId } = req.body;
     const userId = req.user.id;
     const io = req.app.get('io');
 
     const trimmedContent = content ? String(content).trim() : null;
-    const attachment = normalizeAttachmentPayload({
-      url: attachment_url,
-      type: attachment_type,
-      name: attachment_name,
-    });
+    if (req.body.attachment_url || req.body.attachment_type || req.body.attachment_name) {
+      return res.status(400).json({ success: false, message: 'Please upload the attachment again.' });
+    }
 
     if (trimmedContent && trimmedContent.length > MAX_MESSAGE_CHARS) {
       return res.status(400).json({
@@ -552,7 +506,7 @@ exports.sendMessage = async (req, res, next) => {
       });
     }
 
-    if (!trimmedContent && !attachment) {
+    if (!trimmedContent && !attachmentId) {
       return res.status(400).json({
         success: false,
         message: 'Message must have content or an attachment',
@@ -579,6 +533,26 @@ exports.sendMessage = async (req, res, next) => {
 
     // create message
     const messageId = generateId();
+    let attachment;
+    if (attachmentId) {
+      const { rows } = await client.query(
+        `SELECT filename, resource_type FROM chat_attachments
+         WHERE id = $1 AND conversation_id = $2 AND sender_id = $3
+           AND message_id IS NULL AND created_at > NOW() - INTERVAL '24 hours'
+         FOR UPDATE`,
+        [attachmentId, conversationId, userId]
+      );
+      if (!rows.length) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({ success: false, message: 'Attachment unavailable. Upload it again.' });
+      }
+      attachment = {
+        url: attachmentPath(conversationId, messageId),
+        type: rows[0].resource_type === 'image' ? 'image' : 'document',
+        name: rows[0].filename,
+      };
+    }
     await client.query(
       `INSERT INTO messages (id, conversation_id, sender_id, content, attachment_url, attachment_type, attachment_name)
        VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -592,6 +566,10 @@ exports.sendMessage = async (req, res, next) => {
         attachment?.name || null,
       ]
     );
+
+    if (attachmentId) {
+      await client.query('UPDATE chat_attachments SET message_id = $1 WHERE id = $2', [messageId, attachmentId]);
+    }
 
     // Update conversation's last_message_at
     await client.query(
@@ -697,73 +675,80 @@ exports.sendMessage = async (req, res, next) => {
   }
 };
 
-// verify if this is needed
+// Only the uploader can attach this record, once, in this conversation.
+exports.sendAttachment = async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ success: false, message: 'No file uploaded' });
+  }
+  const { buffer, mimetype, originalname } = req.file;
+  const image = mimetype.startsWith('image/');
+  if (!buffer.length || buffer.length > (image ? 10 : 5) * 1024 * 1024) {
+    return res.status(413).json({ success: false, message: 'File is empty or too large' });
+  }
+  const id = generateId();
+  const resource = image ? 'image' : 'raw';
+  const options = {
+    type: 'authenticated',
+    resource_type: resource,
+    public_id: image ? id : id + path.extname(originalname).toLowerCase(),
+    overwrite: false,
+  };
+  if (image) {
+    options.allowed_formats = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+    options.transformation = [{ width: 1920, height: 1920, crop: 'limit', quality: 'auto' }];
+  }
+  const result = await uploadToCloudinary(buffer, CHAT_ATTACHMENT_FOLDER, options);
+  await pool.query(
+    `INSERT INTO chat_attachments (id, conversation_id, sender_id, public_id, resource_type, format, filename)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, req.params.conversationId, req.user.id, result.public_id, resource,
+      image ? result.format : null, originalname]
+  );
+  res.json({
+    success: true,
+    data: { attachment_id: id, attachment_type: image ? 'image' : 'document', attachment_name: originalname },
+  });
+};
 
-// Upload attachment to Cloudinary and return the URL
-exports.sendAttachment = async (req, res, next) => {
+// Keep the signed delivery URL on the server. Every download checks current membership.
+exports.downloadAttachment = async (req, res, next) => {
+  const { rows } = await pool.query(
+    `SELECT m.attachment_url, m.attachment_name, a.public_id, a.resource_type, a.format
+     FROM messages m JOIN conversations c ON c.id = m.conversation_id
+     LEFT JOIN chat_attachments a ON a.message_id = m.id AND a.conversation_id = c.id
+     WHERE c.id = $1 AND m.id = $2 AND (c.participant1_id = $3 OR c.participant2_id = $3)`,
+    [req.params.conversationId, req.params.messageId, req.user.id]
+  );
+  const asset = rows[0];
+  const legacy = legacyAsset(asset?.attachment_url);
+  if (!asset?.public_id && !legacy) return res.sendStatus(404);
+  const url = asset.public_id ? signedAssetUrl(asset) : asset.attachment_url;
+  const abort = new AbortController();
+  res.on('close', () => abort.abort());
   try {
-    const { conversationId } = req.params;
-    const userId = req.user.id;
-
-    if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        message: 'No file uploaded',
-      });
-    }
-
-    // Check user is part of the conversation
-    const conversationResult = await pool.query(
-      `SELECT id FROM conversations WHERE id = $1 AND (participant1_id = $2 OR participant2_id = $2)`,
-      [conversationId, userId]
-    );
-    if (conversationResult.rows.length === 0) {
-      return res.status(403).json({
-        success: false,
-        message: 'Access denied',
-      });
-    }
-
-    const { buffer, mimetype, originalname } = req.file;
-    const isImage = mimetype.startsWith('image/');
-    const attachmentType = isImage ? 'image' : 'document';
-
-    // Client-side size limits are enforced here too
-    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-    const MAX_DOC_BYTES = 5 * 1024 * 1024;
-    const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_DOC_BYTES;
-    if (buffer.length > maxBytes) {
-      return res.status(400).json({
-        success: false,
-        message: `File too large. Maximum size is ${isImage ? '10' : '5'} MB.`,
-      });
-    }
-
-    const uploadOptions = isImage
-      ? {
-          transformation: [
-            { width: 1920, height: 1920, crop: 'limit' },
-            { fetch_format: 'auto', quality: 'auto' },
-          ],
-        }
-      : { resource_type: 'raw' };
-
-    const result = await uploadToCloudinary(
-      buffer,
-      CHAT_ATTACHMENT_FOLDER,
-      uploadOptions
-    );
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        attachment_url: result.url,
-        attachment_type: attachmentType,
-        attachment_name: originalname,
-      },
+    const upstream = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60000)]),
     });
-  } catch (error) {
-    next(error);
+    if (!upstream.ok || !upstream.body) {
+      await upstream.body?.cancel();
+      return res.sendStatus(502);
+    }
+    res.set('Cache-Control', 'private, no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    const mime = upstream.headers.get('content-type')?.split(';')[0];
+    if ((asset.resource_type || legacy?.resource_type) === 'image' &&
+        /^image\/(jpeg|png|webp|gif|avif)$/.test(mime)) {
+      res.type(mime);
+    } else {
+      res.attachment(asset.attachment_name || 'document').type('application/octet-stream');
+    }
+    await pipeline(Readable.fromWeb(upstream.body), res);
+  } catch {
+    if (res.destroyed) return;
+    if (res.headersSent) return next(new Error('Attachment stream interrupted'));
+    res.sendStatus(502);
   }
 };
 
@@ -777,6 +762,7 @@ exports.getConversationById = async (req, res, next) => {
       SELECT
         c.id,
         l.id AS listing_id,
+        l.user_id AS listing_owner_id,
         l.title AS listing_title,
 
         CASE
@@ -822,6 +808,7 @@ exports.getConversationById = async (req, res, next) => {
         },
         listing: {
           id: rows[0].listing_id,
+          ownerId: rows[0].listing_owner_id,
           title: rows[0].listing_title,
         },
       },

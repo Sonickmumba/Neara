@@ -25,7 +25,7 @@ router.post(
       // Upload images to Cloudinary
       const uploadedImages = await uploadMultipleToCloudinary(
         req.files,
-        'neara-listings'
+        `neara-listings/${req.user.id}`
       );
 
       res.json({
@@ -57,7 +57,7 @@ router.delete('/:publicId', ensureAuth, async (req, res) => {
       });
     }
 
-    await deleteFromCloudinary(`neara-listings/${publicId}`);
+    await deleteFromCloudinary(`neara-listings/${req.user.id}/${publicId}`);
 
     res.json({
       success: true,

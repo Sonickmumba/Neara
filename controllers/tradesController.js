@@ -3,114 +3,68 @@ const { generateId } = require('../utils/helpers');
 
 // - Create trade proposal
 exports.createTrade = async (req, res, next) => {
+  const requesterId = req.user.id;
+  const { listingId, requesterOffer, tradeDate, tradeTime, location, notes } = req.body;
+  const client = await pool.connect();
   try {
-    const requesterId = req.user.id;
-    const {
-      listingId,
-      ownerId,
-      requesterOffer,
-      tradeDate,
-      tradeTime,
-      location,
-      notes,
-    } = req.body;
-
-    if (
-      !listingId ||
-      !ownerId ||
-      !requesterOffer ||
-      !tradeDate ||
-      !tradeTime ||
-      !location
-    ) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Missing required fields' });
-    }
-
-    if (requesterId === ownerId) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Cannot trade with yourself' });
-    }
-
-    // check if listing exists and is available
-    const listingResult = await pool.query(
-      'SELECT * FROM listings WHERE id = $1 AND status = $2',
-      [listingId, 'active']
+    await client.query('BEGIN');
+    // Serialize proposals and acceptance on the listing, including concurrent requests.
+    const { rows } = await client.query(
+      "SELECT user_id FROM listings WHERE id = $1 AND status = 'active' FOR UPDATE",
+      [listingId]
     );
-    if (listingResult.rows.length === 0) {
-      return res
-        .status(404)
-        .json({ success: false, message: 'Listing not found' });
+    const ownerId = rows[0]?.user_id;
+    if (!ownerId) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Listing unavailable' });
+    }
+    if (requesterId === ownerId || (req.body.ownerId && req.body.ownerId !== ownerId)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Invalid trade partner' });
     }
 
-    // create trade proposal now
+    const existing = await client.query(
+      `SELECT 1 FROM trades WHERE listing_id = $1 AND owner_id = $2
+       AND (status = 'accepted' OR (requester_id = $3 AND status = 'pending')) LIMIT 1`,
+      [listingId, ownerId, requesterId]
+    );
+    if (existing.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'A trade is already in progress' });
+    }
+
     const tradeId = generateId();
-    try {
-      await pool.query(
-        `INSERT INTO trades
-     (id, listing_id, requester_id, owner_id, requester_offer,
-      trade_date, trade_time, location, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          tradeId,
-          listingId,
-          requesterId,
-          ownerId,
-          requesterOffer,
-          tradeDate,
-          tradeTime,
-          location,
-          notes,
-        ]
-      );
-    } catch (err) {
-      if (err.code === '23505') {
-        return res.status(409).json({
-          success: false,
-          message: 'You already have a pending trade for this listing',
-        });
-      }
-      throw err;
-    }
-
-    // create notification for this created trade
-    const notificationId = generateId();
-
-    await pool.query(
-      `INSERT INTO notifications (id, user_id, type, title, description, reference_id) VALUES ($1, $2, $3, $4, $5, $6)`,
-      [
-        notificationId,
-        ownerId,
-        'trade',
-        'Trade proposal received',
-        'Someone wants to trade with you',
-        tradeId,
-      ]
+    const result = await client.query(
+      `INSERT INTO trades (id, listing_id, requester_id, owner_id, requester_offer,
+        trade_date, trade_time, location, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [tradeId, listingId, requesterId, ownerId, requesterOffer, tradeDate, tradeTime, location, notes]
     );
-
-    const newTrade = await pool.query('SELECT * FROM trades WHERE id = $1', [
-      tradeId,
-    ]);
+    await client.query(
+      `INSERT INTO notifications (id, user_id, type, title, description, reference_id)
+       VALUES ($1, $2, 'trade', 'Trade proposal received', 'Someone wants to trade with you', $3)`,
+      [generateId(), ownerId, tradeId]
+    );
+    await client.query('COMMIT');
     res.status(201).json({
       success: true,
       message: 'Trade created successfully',
-      trade: newTrade.rows[0],
+      trade: result.rows[0],
     });
   } catch (error) {
+    await client.query('ROLLBACK');
     next(error);
+  } finally {
+    client.release();
   }
 };
-
-// - Get trade by ID
 
 exports.getTradeById = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const id = req.params.id;
     const tradeResult = await pool.query(
-      `SELECT t.*, l.title AS listing_title, l.type AS listing_type, u1.name AS requester_name, u1.rating as requester_rating, u2.name AS owner_name, u2.rating as owner_rating FROM trades t JOIN listings l ON t.listing_id = l.id JOIN users u1 ON t.requester_id = u1.id JOIN users u2 ON t.owner_id = u2.id WHERE t.id = $1 AND (t.requester_id = $2 OR t.owner_id = $2)`,
+      `SELECT t.*, l.title AS listing_title, l.type AS listing_type, u1.name AS requester_name, u1.rating as requester_rating, u2.name AS owner_name, u2.rating as owner_rating FROM trades t JOIN listings l ON t.listing_id = l.id AND l.user_id = t.owner_id JOIN users u1 ON t.requester_id = u1.id JOIN users u2 ON t.owner_id = u2.id WHERE t.id = $1 AND (t.requester_id = $2 OR t.owner_id = $2)`,
       [id, userId]
     );
 
@@ -147,10 +101,10 @@ exports.getUserTrades = async (req, res, next) => {
                ELSE t.requester_id
              END as partner_id
       FROM trades t
-      JOIN listings l ON t.listing_id = l.id
+      JOIN listings l ON t.listing_id = l.id AND l.user_id = t.owner_id
       JOIN users u1 ON t.requester_id = u1.id
       JOIN users u2 ON t.owner_id = u2.id
-      WHERE t.requester_id = $1 OR t.owner_id = $1
+      WHERE (t.requester_id = $1 OR t.owner_id = $1)
     `;
     const params = [userId];
 
@@ -194,10 +148,10 @@ exports.updateTradeStatus = async (req, res, next) => {
       await client.query('BEGIN');
 
       const tradeResult = await client.query(
-        `SELECT * FROM trades 
-         WHERE id = $1 
-         AND (requester_id = $2 OR owner_id = $2)
-         FOR UPDATE`,
+        `SELECT t.*, l.status AS listing_status FROM trades t
+         JOIN listings l ON l.id = t.listing_id AND l.user_id = t.owner_id
+         WHERE t.id = $1 AND (t.requester_id = $2 OR t.owner_id = $2)
+         FOR UPDATE OF l, t`,
         [id, userId]
       );
 
@@ -211,6 +165,12 @@ exports.updateTradeStatus = async (req, res, next) => {
 
       const trade = tradeResult.rows[0];
 
+      const isOwner = trade.owner_id === userId;
+      if (status === 'accepted' && !isOwner) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ success: false, message: 'Only the listing owner can accept' });
+      }
+
       // Validate status transition
       if (!isValidStatusTransition(trade.status, status)) {
         await client.query('ROLLBACK');
@@ -220,20 +180,38 @@ exports.updateTradeStatus = async (req, res, next) => {
         });
       }
 
-      // Update trade status
-      const updateQuery = `
-        UPDATE trades 
-        SET status = $1, 
-            updated_at = NOW()
-            ${status === 'completed' ? ', completed_at = NOW()' : ''}
-        WHERE id = $2
-        RETURNING *
-      `;
+      if (status !== 'cancelled' && trade.listing_status !== 'active') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ success: false, message: 'Listing unavailable' });
+      }
+      if (status === 'accepted') {
+        const other = await client.query(
+          "SELECT 1 FROM trades WHERE listing_id = $1 AND owner_id = $2 AND status = 'accepted'",
+          [trade.listing_id, userId]
+        );
+        if (other.rowCount) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ success: false, message: 'This listing already has an accepted trade' });
+        }
+      }
 
-      const updatedTrade = await client.query(updateQuery, [status, id]);
+      const confirming = status === 'completed';
+      const ownField = isOwner ? 'owner_confirmed_at' : 'requester_confirmed_at';
+      const partnerConfirmed = isOwner ? trade.requester_confirmed_at : trade.owner_confirmed_at;
+      if (confirming && trade[ownField]) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ success: false, message: 'Already confirmed' });
+      }
+      const nextStatus = confirming && !partnerConfirmed ? 'accepted' : status;
+      const updatedTrade = await client.query(
+        `UPDATE trades SET status = $1, updated_at = NOW()
+           ${confirming ? `, ${ownField} = NOW()` : ''}
+           ${nextStatus === 'completed' ? ', completed_at = NOW()' : ''}
+         WHERE id = $2 RETURNING *`,
+        [nextStatus, id]
+      );
 
-      // Handle completed status
-      if (status === 'completed') {
+      if (nextStatus === 'completed') {
         // Update users' completed trades count
         await client.query(
           `UPDATE users 
@@ -257,7 +235,7 @@ exports.updateTradeStatus = async (req, res, next) => {
 
       const notificationTitles = {
         accepted: 'Trade accepted',
-        completed: 'Trade completed',
+        completed: partnerConfirmed ? 'Trade completed' : 'Please confirm trade completion',
         cancelled: 'Trade cancelled',
       };
 

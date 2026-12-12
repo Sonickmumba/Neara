@@ -48,6 +48,7 @@ const toSessionUser = (row) => ({
   id: row.id,
   name: row.name,
   email: row.email,
+  email_verified: !!row.email_verified,
   phone: row.phone,
   phone_verified: !!row.phone_verified,
   location_lat: row.location_lat,
@@ -103,6 +104,7 @@ const findOrCreateSocialUser = async ({
         u.id,
         u.name,
         u.email,
+        u.email_verified,
         u.phone,
         u.phone_verified,
         u.location_lat,
@@ -161,7 +163,7 @@ const findOrCreateSocialUser = async ({
         `
         INSERT INTO users (id, name, email, password_hash, email_verified, profile_image_url)
         VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, name, email, phone, phone_verified, location_lat, location_lng, neighborhood
+        RETURNING id, name, email, email_verified, phone, phone_verified, location_lat, location_lng, neighborhood
         `,
         [
           newUserId,
@@ -179,6 +181,7 @@ const findOrCreateSocialUser = async ({
         'UPDATE users SET email_verified = TRUE WHERE id = $1',
         [userRow.id]
       );
+      userRow.email_verified = true;
     }
 
     await client.query(
@@ -228,7 +231,7 @@ passport.use(
     async (email, password, done) => {
       try {
         const result = await pool.query(
-          'SELECT id, name, email, phone, phone_verified, password_hash FROM users WHERE email = $1',
+          'SELECT id, name, email, email_verified, phone, phone_verified, password_hash FROM users WHERE email = $1',
           [email]
         );
 
@@ -249,6 +252,7 @@ passport.use(
           id: user.id,
           name: user.name,
           email: user.email,
+          email_verified: !!user.email_verified,
           phone: user.phone,
           phone_verified: !!user.phone_verified,
         });
@@ -357,7 +361,7 @@ passport.serializeUser((user, done) => {
 passport.deserializeUser(async (id, done) => {
   try {
     const result = await pool.query(
-      'SELECT id, name, email, phone, phone_verified, location_lat, location_lng, neighborhood FROM users WHERE id = $1',
+      'SELECT id, name, email, email_verified, phone, phone_verified, location_lat, location_lng, neighborhood FROM users WHERE id = $1',
       [id]
     );
 
