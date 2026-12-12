@@ -1,3 +1,4 @@
+import { SafetyActions } from '../../components/SafetyActions';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
@@ -176,6 +177,8 @@ export function UserProfileScreen() {
             </button>
             <h2>Profile</h2>
           </div>
+          {!isOwnProfile && <SafetyActions type="user" id={effectiveUserId} label={profile.name}
+            userId={effectiveUserId} name={profile.name} />}
           {isOwnProfile && (
             <button
               onClick={() => navigate('/homeFeed/settings')}

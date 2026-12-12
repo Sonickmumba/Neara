@@ -1,3 +1,4 @@
+const { blockedSql } = require('../utils/communitySafety');
 const pool = require('../config/database');
 const { generateId, toFiniteNumberOrNull } = require('../utils/helpers');
 const { publicListingsSql } = require('../utils/publicListings');
@@ -47,7 +48,9 @@ async function notifyMatches(client, id, usePostgis) {
     SELECT gen_random_uuid()::text, r.user_id, 'listing',
       CASE WHEN bool_or(r.matched) THEN 'Saved search match' ELSE 'New listing in your area' END,
       l.title, l.id
-    FROM recipients r CROSS JOIN item l GROUP BY r.user_id, l.title, l.id
+    FROM recipients r CROSS JOIN item l
+    WHERE NOT ${blockedSql('r.user_id', 'l.user_id')}
+    GROUP BY r.user_id, l.title, l.id
   `, [id]);
 }
 

@@ -406,6 +406,21 @@ describe('ChatConversationScreen — send message', () => {
 // ── Socket.IO — real-time messages ────────────────────────────────────────────
 
 describe('ChatConversationScreen — Socket.IO new_message', () => {
+  it.each(['contact_unavailable', 'conversation_access_denied'])(
+    'keeps history and report controls but removes the composer on %s', async event => {
+      setupDefaultMocks([makeApiMessage()]);
+      renderScreen();
+      await screen.findByText('Hello!');
+      mockSocket._trigger(event, { conversationId: 'other' });
+      expect(screen.getByPlaceholderText(/type a message/i)).toBeInTheDocument();
+      mockSocket._trigger(event, { conversationId: 'conv-1' });
+      expect(screen.queryByPlaceholderText(/type a message/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/read-only/i)).toBeInTheDocument();
+      expect(screen.getByText('Hello!')).toBeInTheDocument();
+      expect(screen.getByTitle('Report message')).toBeInTheDocument();
+    }
+  );
+
   it('appends a message received from the socket', async () => {
     renderScreen();
     await waitFor(() => screen.getByText('Bob')); // header loaded

@@ -1,8 +1,9 @@
+const { blockedSql } = require('./communitySafety');
 const { locationPoint, withinRadiusKmExpression } = require('./spatial');
 
 // Filter and measure against the same approximate point that the map displays.
 // Filtering on the original point would disclose extra precision through bounds.
-function publicListingsSql(usePostgis = false, radiusFilter) {
+function publicListingsSql(usePostgis = false, radiusFilter, viewer) {
   const lat = 'round(source.location_lat::numeric, 2)';
   const lng = 'round(source.location_lng::numeric, 2)';
   const geography = usePostgis
@@ -11,7 +12,7 @@ function publicListingsSql(usePostgis = false, radiusFilter) {
   // Rounding to 0.01 degrees moves a point by less than 1 km. Expand the
   // indexed candidate search so it never excludes a matching public point.
   const candidates = usePostgis && radiusFilter
-    ? 'WHERE ' + withinRadiusKmExpression(
+    ? 'AND ' + withinRadiusKmExpression(
         'source.location_geog', radiusFilter.lat, radiusFilter.lng,
         `(${radiusFilter.radius})::double precision + 1`
       )
@@ -39,6 +40,8 @@ function publicListingsSql(usePostgis = false, radiusFilter) {
     FROM listings source
     LEFT JOIN user_privacy_settings privacy ON privacy.user_id = source.user_id
     CROSS JOIN LATERAL (SELECT COALESCE(privacy.show_location, true) AS visible) visibility
+    WHERE source.moderation_hidden_at IS NULL
+    ${viewer ? 'AND NOT ' + blockedSql(viewer, 'source.user_id') : ''}
     ${candidates}
   )`;
 }

@@ -6,7 +6,7 @@ const { Pool } = require('pg');
 const express = require('express');
 
 // Opt in to a local database with PostGIS. No live provider calls or real user data.
-test('Phase 1 and 2 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
+test('Phase 1 through 3 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, async (t) => {
   require('dotenv').config({ quiet: true });
   const host = process.env.DATABASE_URL
     ? new URL(process.env.DATABASE_URL).hostname : process.env.DB_HOST || 'localhost';
@@ -29,6 +29,8 @@ test('Phase 1 and 2 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, 
   await pool.query(readFileSync('db/migration_phase1.sql', 'utf8'));
 
   await pool.query(readFileSync('db/migration_phase2.sql', 'utf8'));
+
+  await pool.query(readFileSync('db/migration_phase3.sql', 'utf8'));
 
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
@@ -66,7 +68,7 @@ test('Phase 1 and 2 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, 
   });
   for (const [name, file] of Object.entries({
     auth: 'auth', listings: 'listing', users: 'user', trades: 'trade', reviews: 'review',
-    conversations: 'conversation', favorites: 'favorite', activity: 'activity', notifications: 'notification',
+    conversations: 'conversation', favorites: 'favorite', activity: 'activity', notifications: 'notification', safety: 'safety',
   })) app.use('/api/' + name, require('../routes/' + file + 'Routes'));
   const server = app.listen(0, '127.0.0.1');
   await require('node:events').once(server, 'listening');
@@ -254,6 +256,100 @@ test('Phase 1 and 2 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB }, 
     const read = 'notifications/' + page.data[0].id + '/read';
     for (let i=0; i<2; i++) await request(buyer, read, {}, 'PATCH');
     assert.equal((await request(buyer, url)).unreadCount, page.unreadCount - 1);
+  });
+
+  await t.test('reports are private, participant-only and reviewed once by an independent moderator', async () => {
+    const mid = randomUUID();
+    await pool.query(`INSERT INTO messages (id,conversation_id,sender_id,content) VALUES ($1,$2,$3,'Message to review')`,
+      [mid, chat, owner]);
+    const report = { type: 'message', id: mid, reason: 'harassment', details: 'Repeated' };
+    const url = 'safety/reports';
+    assert.equal((await request('guest', url, report)).status, 401);
+    for (const actor of [owner, other]) assert.equal((await request(actor, url, report)).status, 404);
+    assert.equal((await request(buyer, url, { ...report, reason: 'bad' })).status, 400);
+    const sent = await request(buyer, url, report);
+    assert.equal(sent.status, 201);
+    assert.equal((await request(buyer, url, report)).status, 409);
+    const queue = 'safety/queue';
+    const path = queue + '/' + sent.data.id;
+    const decision = { decision: 'resolved', note: 'reviewed' };
+    process.env.MODERATOR_USER_IDS = other;
+    assert.equal((await request(buyer, queue)).status, 403);
+    assert.equal((await request(owner, path, decision, 'PATCH')).status, 403);
+    assert.equal((await request(owner, 'safety')).data.reports.length, 0);
+    const item = (await request(other, queue)).data[0];
+    assert.equal(item.evidence, 'Message to review');
+    assert.equal(item.reporter_id, undefined);
+    process.env.MODERATOR_USER_IDS = [buyer, other, owner].join(',');
+    assert.equal((await request(owner, queue)).data.length, 0);
+    assert.equal((await request(buyer, path, decision, 'PATCH')).status, 409);
+    const results = await Promise.all([1,2].map(() => request(other, path, decision, 'PATCH')));
+    assert.deepEqual(results.map(r => r.status).sort(), [200,409]);
+    const mine = (await request(buyer, 'safety')).data.reports[0];
+    assert.equal(mine.status, 'resolved');
+    assert.equal(mine.review_note, undefined);
+  });
+
+  await t.test('moderator hides and restores listings without deleting history', async () => {
+    process.env.MODERATOR_USER_IDS = owner;
+    const post = await request(other, 'listings', { type:'offer', category:'goods', title:'Sample keyboard',
+      description:'Mechanical keyboard' });
+    const id = post.data.id;
+    const report = await request(buyer, 'safety/reports', { type:'listing', id, reason:'spam' });
+    const path = 'safety/queue/' + report.data.id;
+    const review = decision => request(owner, path, { decision, note:'Listing reviewed' }, 'PATCH');
+    assert.equal((await review('hidden')).status, 200);
+    assert.equal((await request(buyer, 'listings/' + id)).status, 404);
+    assert.equal((await request('guest', 'listings?search=keyboard')).count, 0);
+    assert.equal((await request(other, 'listings/' + id, { status:'active' }, 'PUT')).status, 404);
+    assert.equal((await request(owner, 'safety/queue?status=hidden')).data.length, 1);
+    assert.equal((await review('restore')).status, 200);
+    assert.equal((await request('guest', 'listings/' + id)).status, 200);
+    delete process.env.MODERATOR_USER_IDS;
+  });
+
+  await t.test('blocks are reciprocal for contact, discovery and alerts, with readable history', async () => {
+    const block = (actor, id, method = 'PUT') => request(actor, 'safety/blocks/' + id, {}, method);
+    const mid = randomUUID();
+    const { rows } = await pool.query(`SELECT id FROM listings WHERE title='Sample keyboard'`);
+    const listingId = rows[0].id;
+    await pool.query(`INSERT INTO conversations(id, listing_id, participant1_id, participant2_id)
+      VALUES ($1,$2,$3,$4)`, [mid,listingId,other,buyer]);
+    const proposal = { listingId, requesterOffer:'Old keyboard', location:'Office', tradeDate:'2030-01-01', tradeTime:'10:30' };
+    const pending = await request(buyer, 'trades', proposal);
+    assert.equal(pending.status, 201);
+    assert.equal((await request(buyer, 'safety/reports', { type:'user', id:other, reason:'spam' })).status, 201);
+    assert.equal((await block(buyer,buyer)).status, 400);
+    assert.equal((await block(buyer,other)).status, 200);
+    assert.equal((await block(buyer,other)).status, 200);
+    assert.equal((await request(buyer, 'safety')).data.blocks.length, 1);
+    assert.equal((await request(other, 'safety')).data.blocks.length, 0);
+    const route = 'conversations/' + mid;
+    for (const [actor,partner] of [[buyer,other],[other,buyer]]) {
+      assert.equal((await request(actor, 'users/' + partner)).status, 404);
+      assert.equal((await request(actor, 'listings')).data.some(l => l.user_id === partner), false);
+      assert.equal((await request(actor, route)).data.contactBlocked, true);
+      assert.equal((await request(actor, route + '/messages')).status, 200);
+      assert.equal((await request(actor, route + '/messages', { content:'Hello!' })).status, 403);
+      const form = new FormData();
+      form.append('file', new Blob(['test'], { type:'image/png' }), 'test.png');
+      assert.equal((await request(actor, route + '/attachments', form)).status, 403);
+    }
+    assert.equal((await request(buyer,'listings/' + listingId)).status, 404);
+    assert.equal((await request(buyer,'favorites', { listingId })).status, 404);
+    assert.equal((await request(buyer,'conversations', { listingId, participantId:other })).status, 403);
+    assert.equal((await request(buyer,'trades', proposal)).status, 404);
+    assert.equal((await request(other,'trades/' + pending.trade.id + '/status', { status:'accepted' }, 'PATCH')).status, 409);
+    const post = await request(other, 'listings', { type:'offer', category:'goods', title:'Another keyboard',
+      description:'Test keyboard' });
+    assert.equal((await pool.query('SELECT 1 FROM notifications WHERE reference_id=$1 AND user_id=$2',
+      [post.data.id,buyer])).rowCount, 0);
+    await block(other,buyer);
+    await block(buyer,other,'DELETE');
+    assert.equal((await request(buyer, route)).data.contactBlocked, true);
+    await block(other,buyer,'DELETE');
+    assert.equal((await request(buyer, route)).data.contactBlocked, false);
+    assert.equal((await request(buyer, 'listings/' + listingId)).status, 200);
   });
 
   await t.test('private upload is bound to the sender, conversation and a single message', async () => {

@@ -243,7 +243,7 @@ On platforms like **Render** or **Heroku**, set:
 - [ ] **Multi-photo Upload** — allow more than one image per listing
 - [ ] **Video Support** — short demo videos to showcase skills or items
 - [ ] **Progressive Web App (PWA)** — installable, offline-capable app experience on mobile
-- [ ] **Report & Block** — enhanced moderation tools for community safety
+- [x] **Report & Block** — flag listings, accounts and messages; manage blocks and report status in Settings > Safety
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

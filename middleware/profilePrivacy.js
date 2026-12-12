@@ -1,3 +1,4 @@
+const { isBlocked } = require('../utils/communitySafety');
 const pool = require('../config/database');
 
 async function profilePrivacy(req, res, next) {
@@ -11,7 +12,7 @@ async function profilePrivacy(req, res, next) {
     [id]
   );
   const settings = rows[0] || {};
-  if (settings.public_profile === false) {
+  if (settings.public_profile === false || (req.user && await isBlocked(pool, req.user.id, id))) {
     return res.status(404).json({ success: false, message: 'Profile unavailable' });
   }
   req.profilePrivacy = settings;

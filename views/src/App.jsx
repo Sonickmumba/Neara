@@ -39,6 +39,7 @@ const ResetPasswordPage = lazyNamed(
   () => import('./features/loginSignup/ResetPasswordPage'),
   'ResetPasswordPage'
 );
+const SafetyPage = lazyNamed(() => import('./features/user/SafetyPage'), 'SafetyPage');
 const NotificationsPage = lazyNamed(() => import('./components/NotificationsPanel'), 'NotificationsPage');
 const HomeFeed = lazyNamed(
   () => import('./features/homeScreen/HomeFeed'),
@@ -209,6 +210,7 @@ function App() {
                 </RequireAuth>
               }
             />
+            <Route path="safety" element={<RequireAuth><SafetyPage /></RequireAuth>} />
             <Route
               path="notifications"
               element={<RequireAuth><NotificationsPage /></RequireAuth>}

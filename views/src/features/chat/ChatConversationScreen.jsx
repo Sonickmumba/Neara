@@ -1,12 +1,10 @@
+import { SafetyActions } from '../../components/SafetyActions';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   ArrowLeft,
   Send,
-  MoreVertical,
-  Phone,
-  Video,
   Paperclip,
   Smile,
   FileText,
@@ -76,6 +74,8 @@ export function ChatConversationScreen() {
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
   const [error, setError] = useState(null);
   const [conversationMeta, setConversationMeta] = useState(null);
+  const [unavailableRoom, setUnavailableRoom] = useState(null);
+  const readOnly = conversationMeta?.contactBlocked || unavailableRoom === conversationId;
   const messagesEndRef = useRef(null);
   const messagesListRef = useRef(null);
   const restoreScrollRef = useRef(null);
@@ -438,6 +438,15 @@ export function ChatConversationScreen() {
       setOnlineUserIds(new Set()); // clear presence on disconnect
     });
 
+    const disableContact = data => {
+      if (data.conversationId !== conversationId) return;
+      setUnavailableRoom(conversationId);
+      setOnlineUserIds(new Set());
+      setTypingUsers(new Map());
+    };
+    socket.on('contact_unavailable', disableContact);
+    socket.on('conversation_access_denied', disableContact);
+
     socket.on('new_message', (incomingMessage) => {
       if (
         !incomingMessage ||
@@ -558,6 +567,8 @@ export function ChatConversationScreen() {
       socket.off('user_typing');
       socket.off('user_stopped_typing');
       socket.off('presence_snapshot');
+      socket.off('contact_unavailable');
+      socket.off('conversation_access_denied');
       socket.off('partner_online');
       socket.off('partner_offline');
       socket.disconnect();
@@ -733,18 +744,8 @@ export function ChatConversationScreen() {
               </button>
             </div>
 
-            {/* Action Buttons */}
-            <div className="flex items-center gap-1 flex-shrink-0">
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <Phone className="w-5 h-5 text-gray-600" />
-              </button>
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <Video className="w-5 h-5 text-gray-600" />
-              </button>
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <MoreVertical className="w-5 h-5 text-gray-600" />
-              </button>
-            </div>
+            {partnerId && <SafetyActions type="user" id={partnerId} label={partnerName}
+              userId={readOnly ? null : partnerId} name={partnerName} />}
           </div>
 
           {/* Listing Reference with Active Trade Badge */}
@@ -841,6 +842,8 @@ export function ChatConversationScreen() {
                 </div>
                 <div className="flex items-center gap-1 mt-1 text-xs text-gray-500">
                   <span>{message.time}</span>
+                  {message.sender === 'them' && <SafetyActions type="message" id={message.id}
+                    label={message.text || message.attachmentName} />}
                   {message.sender === 'me' && (
                     <span className="text-blue-600">
                       {message.read ? '✓✓' : '✓'}
@@ -887,6 +890,9 @@ export function ChatConversationScreen() {
         <div ref={messagesEndRef} />
       </div>
 
+      {readOnly ? (
+        <p className="bg-white border-t text-center text-sm text-gray-600 p-5">Messaging unavailable. This chat is read-only.</p>
+      ) : <>
       {/* Quick Replies */}
       <div className="bg-white border-t border-gray-200 px-4 py-2">
         <div className="flex gap-2 overflow-x-auto pb-2">
@@ -1080,6 +1086,7 @@ export function ChatConversationScreen() {
           )}
         </div>
       </div>
+      </>}
     </div>
   );
 }

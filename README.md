@@ -241,6 +241,16 @@ New chat files use Cloudinary authenticated delivery. Send the returned `attachm
 
 Run `NEARA_TEST_DB=1 node --test test/phase1.integration.test.js` against a local development database with PostGIS and schema creation privileges. The tests create an isolated schema and use test doubles for external providers.
 
+## Phase 3 rollout
+
+On databases already running Phase 2, run `npm run db:migrate:phase3` before deploying the updated app. For older installations, apply `npm run db:migrate:phase2` first. Fresh installations use the full schema.
+
+Set `MODERATOR_USER_IDS` to a comma-separated list of trusted account UUIDs in the server environment and restart the server. An empty list grants nobody access. Reports can be filed without moderators but will stay pending. Moderators cannot review reports about themselves or reports they filed.
+
+Use Settings > Safety, blocks and reports for the review queue. A decision requires an internal note. Hiding or restoring a listing changes its visibility without changing trade history. Resolving or dismissing a report alone does not suspend accounts or delete content. Reports retain a text snapshot (for attachments, the filename only) even if the original content is deleted. Set an appropriate retention policy before production rollout.
+
+Blocking stops new contact, trade proposals and listing alerts in both directions. Signed-in accounts no longer see each other's profiles or listings. Existing chats remain readable and accepted trades can be completed or cancelled. Public listings remain visible to signed-out visitors.
+
 ## API Endpoints
 
 All mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must use `Content-Type: application/json` (or `multipart/form-data` for file uploads). Requests with other content types are rejected with `415`.
@@ -487,7 +497,7 @@ npm run test:watch  # watch mode
 - [ ] **Multi-photo Upload** — allow more than one image per listing
 - [ ] **Video Support** — short demo videos to showcase skills or items
 - [ ] **Progressive Web App (PWA)** — installable, offline-capable app experience on mobile
-- [ ] **Report & Block** — enhanced moderation tools for community safety
+- [x] **Report & Block** — flag listings, accounts and messages; manage blocks and report status in Settings > Safety
 
 ---
 

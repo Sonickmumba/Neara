@@ -1,3 +1,4 @@
+import { SafetyActions } from '../../components/SafetyActions';
 import { useState, useEffect } from 'react';
 import { ListingManager } from './components/ListingManager';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
@@ -219,6 +220,11 @@ export function ListingDetails() {
             </button>
             <h2>Listing Details</h2>
           </div>
+          <div className="flex items-center">
+          {currentUser && currentUser.id !== listing.user_id && (
+            <SafetyActions type="listing" id={listing.id} label={listing.title}
+              userId={listing.user_id} name={listing.author_name} />
+          )}
           <button
             title="Share listing"
             onClick={handleShare}
@@ -226,6 +232,7 @@ export function ListingDetails() {
           >
             <Share2 className="w-5 h-5" />
           </button>
+          </div>
         </div>
       </header>
 
