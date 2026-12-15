@@ -4,6 +4,12 @@ const { Registry, Histogram, Gauge, collectDefaultMetrics } = require('@promethe
 function monitor(app, { db, io, checkRedis, draining, token = process.env.METRICS_TOKEN }) {
   const registry = new Registry();
   collectDefaultMetrics({ register: registry, prefix: 'neara_' });
+  const submissions = new Histogram({
+    registers: [registry], name: 'neara_sms_submission_seconds',
+    help: 'SMS submission latency by provider outcome, not handset delivery',
+    labelNames: ['outcome'], buckets: [0.1, 0.5, 1, 2, 5, 10, 30],
+  });
+  app.set('smsSubmissions', submissions);
   const duration = new Histogram({
     registers: [registry], name: 'neara_http_duration_seconds',
     help: 'API response latency, including errors', labelNames: ['group', 'method', 'status'],

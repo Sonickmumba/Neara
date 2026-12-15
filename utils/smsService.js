@@ -27,7 +27,7 @@ if (provider?.isConfigured()) {
   console.error(`SMS service (${providerName}) is not configured`);
 } else {
   console.warn(
-    'SMS service not configured. Using fallback mode outside production.'
+    'SMS service not configured.'
   );
 }
 
@@ -43,10 +43,16 @@ async function sendVerificationSms(phone, code) {
     };
   }
 
-  return provider.sendSms({
-    to: phone,
-    message,
-  });
+  const started = performance.now();
+  const result = await provider.sendSms({ to: phone, message });
+  if (!result.ok) {
+    console.warn(JSON.stringify({
+      event: 'sms_submission_failed', provider: providerName, reason: result.reason || 'error',
+      statusCode: result.statusCode, httpStatus: result.httpStatus,
+      durationMs: Math.round(performance.now() - started),
+    }));
+  }
+  return result;
 }
 
 module.exports = {

@@ -35,6 +35,7 @@ test('Phase 1 through 6 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
   await pool.query(readFileSync('db/migration_phase4.sql', 'utf8'));
   await pool.query(readFileSync('db/migration_phase5.sql', 'utf8'));
   await pool.query(readFileSync('db/migration_phase6.sql', 'utf8'));
+  await pool.query(readFileSync('db/migration_sms.sql', 'utf8'));
   process.env.PROMOTIONS_ENABLED = 'false';
   const stub = (name, data) => {
     require.cache[require.resolve(name)] = { exports: data, loaded: true };
@@ -42,10 +43,11 @@ test('Phase 1 through 6 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
   stub('../config/database', pool);
   const pushes = [];
   stub('../utils/pushService', { sendPushToUser: async userId => pushes.push(userId) });
-  let sms, emailCode;
+  let sms, emailCode, smsCalls = 0, acceptSms = true;
   stub('../utils/smsService', { sendVerificationSms: async (_, code) => {
     sms = code;
-    return { configured: true, ok: true };
+    smsCalls++;
+    return { configured: true, ok: acceptSms };
   } });
   stub('../utils/emailService', { sendVerificationEmail: async (_, code) => {
     emailCode = code;
@@ -158,6 +160,48 @@ test('Phase 1 through 6 API with PostgreSQL', { skip: !process.env.NEARA_TEST_DB
     assert.deepEqual(attempts.map(r => r.status).sort(), [200,400]);
     assert.equal((await request(unverified, 'users/profile', { phone }, 'PATCH')).data.phone_verified, true);
     assert.equal((await request(unverified, 'users/profile', { phone: null }, 'PATCH')).data.phone_verified, false);
+  });
+
+  await t.test('SMS burst across accounts and phone formats reserves exactly one send', async () => {
+    const phone = '+260770000001';
+    const actors = [buyer, other, owner];
+    const before = smsCalls;
+    const results = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+      request(actors[i % 3], 'auth/phone/send-code', { phone: i % 2 ? phone : '0770000001' })));
+    assert.equal(results.filter(r => r.status === 200).length, 1);
+    assert.equal(results.filter(r => r.status === 429 && r.retryAfter > 0).length, 29);
+    assert.equal(smsCalls - before, 1);
+    const actor = actors[results.findIndex(r => r.status === 200) % 3];
+    const previous = sms;
+    const verify = code => request(actor, 'auth/phone/verify-code', { phone, code });
+    assert.equal((await request(actor, 'auth/phone/send-code', { phone: '+260970000002' })).status, 429);
+    await pool.query("UPDATE phone_verification_codes SET created_at=now()-interval '61 seconds' WHERE phone=$1", [phone]);
+    acceptSms = false;
+    try {
+      assert.equal((await request(actor, 'auth/phone/send-code', { phone })).status, 502);
+      assert.equal((await request(actor, 'auth/phone/send-code', { phone })).status, 429);
+      const failed = await pool.query('SELECT submission_status FROM phone_verification_codes WHERE phone=$1 ORDER BY created_at DESC', [phone]);
+      assert.deepEqual(failed.rows.map(r => r.submission_status), ['failed','accepted']);
+      assert.equal((await verify(previous)).status, 200);
+      assert.equal((await verify(previous)).status, 400);
+    } finally {
+      acceptSms = true;
+      await pool.query('UPDATE users SET phone=$1 WHERE id=$2', [actor.slice(0,10), actor]);
+    }
+  });
+
+  await t.test('SMS verification respects expiry, attempt ceiling and pending reservations', async () => {
+    const phone = '+260970000003';
+    await pool.query("UPDATE phone_verification_codes SET created_at=now()-interval '16 minutes'");
+    assert.equal((await request(unverified, 'auth/phone/send-code', { phone })).status, 200);
+    const verify = code => request(unverified, 'auth/phone/verify-code', { phone, code });
+    await pool.query("UPDATE phone_verification_codes SET submission_status='pending' WHERE phone=$1", [phone]);
+    assert.equal((await verify(sms)).status, 400);
+    await pool.query("UPDATE phone_verification_codes SET submission_status='accepted',expires_at=now()-interval '1 minute' WHERE phone=$1", [phone]);
+    assert.equal((await verify(sms)).status, 400);
+    await pool.query("UPDATE phone_verification_codes SET expires_at=now()+interval '1 minute' WHERE phone=$1", [phone]);
+    for (let i = 0; i < 5; i++) assert.equal((await verify('000000')).status, 400);
+    assert.equal((await verify(sms)).status, 400);
   });
 
   await t.test('only verified users trade and both parties must confirm once', async () => {

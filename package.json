@@ -11,6 +11,7 @@
     "start": "node server.js",
     "db:init": "node db/initDb.js",
     "db:migrate:postgis": "node db/migratePostgis.js",
+    "db:migrate:sms": "node db/runSqlFile.js db/migration_sms.sql",
     "db:migrate:phase6": "node db/runSqlFile.js db/migration_phase6.sql",
     "db:migrate:phase5": "node db/runSqlFile.js db/migration_phase5.sql",
     "db:migrate:phase4": "node db/runSqlFile.js db/migration_phase4.sql",
@@ -29,7 +30,6 @@
   "dependencies": {
     "@prometheus-io/client": "^0.16.1",
     "@socket.io/redis-adapter": "^8.3.0",
-    "africastalking": "^0.7.9",
     "bcrypt": "^6.0.0",
     "cloudinary": "^2.9.0",
     "connect-pg-simple": "^10.0.0",
@@ -40,6 +40,7 @@
     "express-rate-limit": "^8.5.2",
     "express-session": "^1.19.0",
     "express-validator": "^7.3.1",
+    "google-libphonenumber": "^3.2.44",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.1.1",

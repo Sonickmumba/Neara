@@ -58,3 +58,19 @@ it('keeps verification redirects in the home feed', () => {
     expect(safeReturnPath(path)).toBe('/homeFeed');
   }
 });
+
+it('normalizes pasted mobile numbers and respects the server cooldown', async () => {
+  const store = configureStore({
+    reducer: { auth },
+    preloadedState: { auth: { user: { id: 'user', email_verified: true } } },
+  });
+  apiClient.post.mockRejectedValueOnce({ response: {
+    data: { message: 'Please wait before resending.', retryAfter: 42 },
+  } });
+  render(<Provider store={store}><MemoryRouter><PhoneVerificationScreen /></MemoryRouter></Provider>);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '+260 770 000 001' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send Verification Code' }));
+  expect(await screen.findByText('Please wait before resending.')).toBeInTheDocument();
+  expect(apiClient.post).toHaveBeenLastCalledWith('/api/auth/phone/send-code', { phone: '+260770000001' });
+  expect(screen.getByRole('button', { name: /Try again in 42s/ })).toBeDisabled();
+});

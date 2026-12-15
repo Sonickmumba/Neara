@@ -12,7 +12,7 @@ const {
 } = require('../utils/emailService');
 const { sendVerificationSms } = require('../utils/smsService');
 
-let phoneVerificationSchemaReadyPromise = null;
+const { normalizePhone, reserveCode } = require('../utils/phoneVerification');
 let emailVerificationSchemaReadyPromise = null;
 let passwordResetSchemaReadyPromise = null;
 
@@ -107,43 +107,6 @@ const ensurePasswordResetSchema = async () => {
   }
 
   return passwordResetSchemaReadyPromise;
-};
-
-const normalizePhone = (input) => {
-  const digits = String(input || '').replace(/\D/g, '');
-
-  if (digits.length === 12 && digits.startsWith('260')) return `+${digits}`;
-  if (digits.length === 10 && digits.startsWith('0'))
-    return `+260${digits.slice(1)}`;
-  if (digits.length === 9 && digits.startsWith('9')) return `+260${digits}`;
-
-  return null;
-};
-
-const ensurePhoneVerificationSchema = async () => {
-  if (!phoneVerificationSchemaReadyPromise) {
-    phoneVerificationSchemaReadyPromise = pool.query(`
-      CREATE TABLE IF NOT EXISTS phone_verification_codes (
-        id VARCHAR(36) PRIMARY KEY,
-        user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        phone VARCHAR(20) NOT NULL,
-        code_hash VARCHAR(128) NOT NULL,
-        attempts INT DEFAULT 0,
-        max_attempts INT DEFAULT 5,
-        expires_at TIMESTAMP NOT NULL,
-        consumed_at TIMESTAMP,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_phone_verification_user_created
-      ON phone_verification_codes(user_id, created_at DESC);
-
-      CREATE INDEX IF NOT EXISTS idx_phone_verification_expires
-      ON phone_verification_codes(expires_at);
-    `);
-  }
-
-  return phoneVerificationSchemaReadyPromise;
 };
 
 // register user
@@ -361,88 +324,42 @@ exports.sendPhoneVerificationCode = async (req, res) => {
       });
     }
 
-    await ensurePhoneVerificationSchema();
-
-    const recentCountResult = await pool.query(
-      `
-      SELECT COUNT(*)::int AS sent_count
-      FROM phone_verification_codes
-      WHERE user_id = $1 AND created_at > NOW() - INTERVAL '15 minutes'
-      `,
-      [userId]
-    );
-
-    if ((recentCountResult.rows[0]?.sent_count || 0) >= 6) {
-      return res.status(429).json({
-        success: false,
-        message: 'Too many verification attempts. Please try again later.',
-      });
-    }
-
-    const cooldownResult = await pool.query(
-      `
-      SELECT EXTRACT(EPOCH FROM (NOW() - created_at))::int AS elapsed_seconds
-      FROM phone_verification_codes
-      WHERE user_id = $1
-      ORDER BY created_at DESC
-      LIMIT 1
-      `,
-      [userId]
-    );
-
-    const elapsed = cooldownResult.rows[0]?.elapsed_seconds;
-    if (elapsed !== undefined && elapsed !== null && elapsed < 60) {
-      return res.status(429).json({
-        success: false,
-        message: 'Please wait before requesting another code',
-        retryAfter: 60 - elapsed,
-      });
-    }
-
     const code = crypto.randomInt(100000, 1000000).toString();
-    const codeHash = hashOtpCode(code);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await pool.query(
-      `
-      INSERT INTO phone_verification_codes
-      (id, user_id, phone, code_hash, expires_at)
-      VALUES ($1, $2, $3, $4, $5)
-      `,
-      [generateId(), userId, normalizedPhone, codeHash, expiresAt]
-    );
-
-    const smsResult = await sendVerificationSms(normalizedPhone, code);
-
-    if (!smsResult.ok && (smsResult.configured || process.env.NODE_ENV === 'production')) {
-      await pool.query(
-        `
-        DELETE FROM phone_verification_codes
-        WHERE user_id = $1 AND phone = $2 AND code_hash = $3 AND consumed_at IS NULL
-        `,
-        [userId, normalizedPhone, codeHash]
-      );
-
-      return res.status(502).json({
-        success: false,
-        message: 'Failed to deliver verification SMS. Please try again.',
+    const id = generateId();
+    const retryAfter = await reserveCode(pool, {
+      id, userId, phone: normalizedPhone, hash: hashOtpCode(code),
+    });
+    if (retryAfter) {
+      return res.set('Retry-After', String(retryAfter)).status(429).json({
+        success: false, message: 'Please wait ' + retryAfter + ' seconds before requesting another code.',
+        retryAfter,
       });
     }
 
-    const payload = {
-      success: true,
-      message: 'Verification code sent',
-      expiresIn: 600,
-      retryAfter: 60,
-    };
-
-    if (!smsResult.configured && process.env.NODE_ENV !== 'production') {
-      payload.devCode = code;
+    const started = performance.now();
+    const result = await sendVerificationSms(normalizedPhone, code);
+    const outcome = result.ok ? 'accepted' : result.reason || 'failed';
+    req.app.get('smsSubmissions')?.observe({ outcome }, (performance.now() - started) / 1000);
+    const dev = !result.configured && process.env.NODE_ENV !== 'production'
+      && process.env.SMS_DEV_FALLBACK === 'true';
+    const accepted = result.ok || dev;
+    await pool.query(
+      `UPDATE phone_verification_codes
+       SET submission_status=$2, expires_at=NOW()+interval '10 minutes'
+       WHERE id=$1`, [id, accepted ? 'accepted' : 'failed']);
+    if (!accepted) {
+      const busy = result.reason === 'busy' || !result.configured;
+      return res.set('Retry-After', '60').status(busy ? 503 : 502).json({
+        success: false, retryAfter: 60,
+        message: 'Unable to confirm SMS submission. Please try again in 60 seconds.',
+      });
     }
-
-    res.json(payload);
+    res.json({
+      success: true, message: 'Verification code submitted', expiresIn: 600, retryAfter: 60,
+      ...(dev ? { devCode: code } : {}),
+    });
   } catch (error) {
-    console.error('Send phone verification error:', error);
+    console.error('Send phone verification error:', error.code || error.name);
     res.status(500).json({
       success: false,
       message: 'Failed to send verification code',
@@ -467,8 +384,6 @@ exports.verifyPhoneCode = async (req, res) => {
       });
     }
 
-    await ensurePhoneVerificationSchema();
-
     // Claim the latest code and change the account in one atomic statement.
     const updatedUserResult = await pool.query(
       `WITH attempt AS (
@@ -476,7 +391,7 @@ exports.verifyPhoneCode = async (req, res) => {
          SET attempts = attempts + 1,
              consumed_at = CASE WHEN code_hash = $3 THEN NOW() END
          WHERE id = (
-           SELECT id FROM phone_verification_codes WHERE user_id = $1
+           SELECT id FROM phone_verification_codes WHERE user_id = $1 AND submission_status = 'accepted'
            ORDER BY created_at DESC LIMIT 1
          ) AND phone = $2 AND consumed_at IS NULL
            AND expires_at > NOW() AND attempts < max_attempts
@@ -506,7 +421,7 @@ exports.verifyPhoneCode = async (req, res) => {
     if (error.code === '23505') {
       return res.status(409).json({ success: false, message: 'Phone number unavailable' });
     }
-    console.error('Verify phone code error:', error);
+    console.error('Verify phone code error:', error.code || error.name);
     res.status(500).json({
       success: false,
       message: 'Failed to verify code',

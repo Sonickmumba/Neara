@@ -32,3 +32,9 @@ groups:
           severity: warning
         annotations:
           summary: "Database requests waiting for a connection on {{ $labels.instance }}"
+      - alert: NearaSmsFailures
+        expr: sum(increase(neara_sms_submission_seconds_count{outcome!="accepted"}[5m])) >= 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "At least five Neara SMS submissions failed in five minutes"

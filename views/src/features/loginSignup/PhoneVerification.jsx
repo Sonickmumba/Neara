@@ -18,7 +18,7 @@ function formatPhoneNumber(value) {
   const cleaned = value.replace(/\D/g, '');
   const local = cleaned.startsWith('260') ? cleaned.slice(3) : cleaned;
   const noLeadingZero = local.startsWith('0') ? local.slice(1) : local;
-  const normalized = noLeadingZero.slice(0, 9);
+  const normalized = noLeadingZero;
   const match = normalized.match(/^(\d{0,3})(\d{0,3})(\d{0,3})$/);
   if (!match) return value;
   if (!match[2]) return match[1];
@@ -31,7 +31,7 @@ function toE164(phoneInput) {
   if (digits.length === 12 && digits.startsWith('260')) return `+${digits}`;
   if (digits.length === 10 && digits.startsWith('0'))
     return `+260${digits.slice(1)}`;
-  if (digits.length === 9 && digits.startsWith('9')) return `+260${digits}`;
+  if (digits.length === 9 && /^[579]/.test(digits)) return `+260${digits}`;
   return null;
 }
 
@@ -106,13 +106,15 @@ export function PhoneVerificationScreen() {
         sendPhoneVerificationCode({ phone: normalized })
       ).unwrap();
       setStep('verify');
+      setVerificationCode(Array(6).fill(''));
       setCountdown(Number(result?.retryAfter || 60));
       toast.success('Verification code sent!');
       if (result?.devCode) {
         toast.info(`Dev OTP: ${result.devCode}`);
       }
     } catch (err) {
-      setError(err || 'Failed to send verification code');
+      if (err?.retryAfter) setCountdown(err.retryAfter);
+      setError(err?.message || err || 'Failed to send verification code');
     } finally {
       setIsSubmitting(false);
     }
@@ -328,7 +330,9 @@ export function PhoneVerificationScreen() {
                     value={phoneNumber}
                     onChange={handlePhoneChange}
                     placeholder="973 849 800"
-                    maxLength={11}
+                    maxLength={24}
+                    autoComplete="tel"
+                    disabled={isSubmitting}
                     className={`w-full pl-20 pr-4 py-4 border-2 rounded-xl text-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                       error ? 'border-red-500' : 'border-gray-300'
                     }`}
@@ -344,7 +348,7 @@ export function PhoneVerificationScreen() {
 
               <button
                 onClick={handleSendCode}
-                disabled={isSubmitting}
+                disabled={isSubmitting || countdown > 0}
                 className="w-full bg-gradient-to-r from-blue-600 to-purple-600 text-white py-4 rounded-full font-semibold hover:from-blue-700 hover:to-purple-700 transition-all shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {isSubmitting ? (
@@ -353,7 +357,7 @@ export function PhoneVerificationScreen() {
                     Sending Code...
                   </>
                 ) : (
-                  'Send Verification Code'
+                  countdown > 0 ? 'Try again in ' + countdown + 's' : 'Send Verification Code'
                 )}
               </button>
             </>
@@ -379,7 +383,7 @@ export function PhoneVerificationScreen() {
                         )
                       }
                       onKeyDown={(e) => handleKeyDown(index, e)}
-                      className={`w-12 h-14 text-center text-2xl font-bold border-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all ${
+                      className={`w-12 min-w-0 h-14 text-center text-2xl font-bold border-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all ${
                         error
                           ? 'border-red-500'
                           : digit

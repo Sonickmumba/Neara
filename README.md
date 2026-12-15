@@ -15,7 +15,7 @@ A full-stack neighborhood community platform where people can share skills, exch
 - Web Push API (`web-push` + VAPID) — browser push notifications
 - Cloudinary — image and file storage
 - Nodemailer — transactional email
-- Twilio — SMS verification
+- Africa's Talking (default) or Twilio for SMS verification
 - Helmet — security headers
 - express-validator — request validation
 
@@ -90,7 +90,7 @@ Neara/
 │   ├── emailService.js          # Nodemailer helpers
 │   ├── imageService.js          # Cloudinary upload/delete + multer
 │   ├── pushService.js           # Web Push delivery (fire-and-forget)
-│   ├── smsService.js            # Twilio SMS
+│   ├── smsService.js            # SMS provider selection
 │   ├── notificationsHelpers.js
 │   └── helpers.js
 ├── views/                       # React frontend (Vite)
@@ -189,9 +189,16 @@ EMAIL_SERVICE=gmail
 EMAIL_USER=your_email@gmail.com
 EMAIL_PASSWORD=your_gmail_app_password
 
-# SMS (Twilio)
-TEXTFLOW_API_KEY=your_textflow_api_key
-TEXTFLOW_SENDER_ID=Neara
+# SMS: sandbox is for the simulator only. Use the live app's username and key in production.
+SMS_PROVIDER=africas_talking
+AFRICASTALKING_USERNAME=sandbox
+AFRICASTALKING_API_KEY=your_app_key
+AFRICASTALKING_SENDER_ID=
+SMS_TIMEOUT_MS=8000
+SMS_MAX_IN_FLIGHT=10
+SMS_DEV_FALLBACK=false
+
+# Optional alternative: SMS_PROVIDER=twilio
 TWILIO_ACCOUNT_SID=your_twilio_sid
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
 TWILIO_FROM_NUMBER=+1xxxxxxxxxx
@@ -298,6 +305,15 @@ Supply comma-separated reviewer user IDs and public payment instructions, includ
 Verified owners open their active listing, select **Promote listing** and request the displayed quote. Amount and duration are stored with the request. Reviewers open **Settings > Promotion payments**, match the request ID and exact amount to an independently verified payment, and record its unique transaction reference. They cannot approve their own requests. The app neither collects money nor issues refunds. Handle unmatched payments, rejected requests and refunds manually. Confirmed requests remain in `listing_promotions` for reconciliation even after a listing is deleted.
 
 One eligible, labeled sponsored listing rotates on first-page All feed requests; the organic cursor, search and For You ranking are unchanged. Only active, unblocked, non-hidden listings qualify. Placement time continues while paused. Disabling promotions hides the slot and stops new requests and reviews without deleting records or pausing the clock.
+
+### SMS verification rollout
+
+Run `npm run db:migrate:sms` on existing databases before deploying the updated server. The migration depends on the phone verification table from the baseline schema. Restart all replicas with matching secrets. Production refuses the sandbox username. Only set a sender ID if it is approved for the destination. Never enable `SMS_DEV_FALLBACK` outside local development.
+
+- A pending reservation is committed before calling the provider. PostgreSQL enforces a 60-second cooldown and at most six requests per 15 minutes per account and per normalized number, including provider failures. The latest accepted code is usable for ten minutes, once, with at most five guesses. A failed resend leaves the previous accepted code usable until expiry.
+- Africa's Talking requests have an abort deadline and a per-worker concurrency cap. Set the cap based on total replicas and provider capacity. Overload fails fast; do not retry uncertain sends automatically. Use Redis for shared IP limits across replicas. Schedule periodic deletion of expired OTP rows older than 24 hours in bounded batches using the expiry index.
+- Monitor `neara_sms_submission_seconds_count` by outcome. Accepted submissions (100, 101, 102) are not delivery receipts. Check the provider delivery report and verify a received code in the app before a live rollout.
+- Run `node --test test/sms.test.js` for simulated provider tests, plus the local PostGIS suite above for reservation races. These tests never contact an SMS provider.
 
 ## API Endpoints
 

@@ -133,9 +133,9 @@ export const sendPhoneVerificationCode = createAsyncThunk(
       const res = await apiClient.post('/api/auth/phone/send-code', { phone });
       return res.data;
     } catch (err) {
-      return rejectWithValue(
-        err.response?.data?.message || 'Failed to send phone verification code'
-      );
+      const retryAfter = Number(err.response?.data?.retryAfter || err.response?.headers?.['retry-after']);
+      const message = err.response?.data?.message || 'Failed to send phone verification code';
+      return rejectWithValue(retryAfter > 0 ? { message, retryAfter } : message);
     }
   }
 );
@@ -324,7 +324,7 @@ const authSlice = createSlice({
         state.error = null;
       })
       .addCase(sendPhoneVerificationCode.rejected, (state, action) => {
-        state.error = action.payload;
+        state.error = action.payload?.message || action.payload;
       })
 
       // verify phone code

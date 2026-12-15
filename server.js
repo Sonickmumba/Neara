@@ -43,6 +43,10 @@ const validateProductionEnv = () => {
     missingVars.push('SMS_PROVIDER must be africas_talking or twilio');
   }
 
+  if (smsProvider !== 'twilio' && process.env.AFRICASTALKING_USERNAME?.trim().toLowerCase() === 'sandbox') {
+    missingVars.push('AFRICASTALKING_USERNAME must be a live app in production');
+  }
+
   if (!hasEmailProvider) {
     missingVars.push('RESEND_API_KEY or EMAIL_USER/EMAIL_PASSWORD');
   }
